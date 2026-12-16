@@ -12,7 +12,7 @@ A read-only Tanium sensor, with Linux/Unix and Windows scripts, that finds Oracl
 | Component | Oracle XML DB (XDB), a mandatory part of the database since 12c |
 | Attack path | A connection to the normal listener (TCP 1521) asking for the `<DBNAME>XDB` service with an HTTP presentation, followed by a malformed HTTP `Authorization` header |
 | Precondition | The XDB service is registered with the listener. Databases created with DBCA set this by default through `DISPATCHERS='(PROTOCOL=TCP) (SERVICE=<DBNAME>XDB)'`. The XDB HTTP port (8080) does **not** need to be on. |
-| Affected | 19.3–19.32, 21.3–21.24, 23.4–23.26.3 (Oracle's supported releases). 11g, 12c and 18c aren't listed only because they're out of support; the flaw dates from 2002. |
+| Affected | 19.3–19.32, 21.3–21.24, 23.4–23.26.3 (Oracle's supported releases), and also 11g, 12c and 18c. Oracle doesn't list those three only because they're out of support; the flaw dates from 2002, and they get no fix. |
 | Fixed | 19.33 or later; 23.26.4 or later; 21c through the December 2026 CSPU (MOS CPU465). Released 15 December 2026. See the caution below. |
 | Exploited? | Not known to be exploited as of 16 December 2026, and not in CISA's KEV catalog. Third-party exploit scripts were reported that day, unverified. |
 
