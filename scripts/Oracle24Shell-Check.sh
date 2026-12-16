@@ -5,9 +5,11 @@
 # program, its directory and the home, none of them is world-writable, and the owner isn't root. Running as the owner
 # means a planted program can't gain anything it didn't already have.
 #
-# Output (MODE=summary): one '|' delimited row per database instance (or one NoOracle row), 15 columns:
+# Output (MODE=summary): one '|' delimited row per database instance (or one NoOracle row), 16 columns:
 #   OracleHome|SID|Running|Version|PatchStatus|XDBService|Dispatchers|XDBHttpPorts|ListenerEndpoints|
-#   Verdict|State|XDBUse|Action|Notes|Rev
+#   Verdict|State|XDBUse|Action|Notes|Rev|DGGroup
+# DGGroup pairs Data Guard primaries and standbys (same value before the '/' on every member), so
+# tools/merge-dataguard.py can give each member the most cautious XDB use of its group.
 # Tanium adds the computer name, so there is no host column. Every value is stable between runs unless something
 # changed on the server, so rows aggregate across the fleet and a rerun shows only real changes.
 # Output (MODE=detail, for a second sensor): counts and times from the listener log, which change on every run:
@@ -19,7 +21,7 @@
 # Tested on Linux; AIX and Solaris are best effort (no /proc/<pid>/exe, so homes come from oratab, and no 'timeout').
 
 # ---------------- settings ----------------
-REV='o24-5'                 # logic revision, reported in the Rev column (a +s<number> suffix = settings changed)
+REV='o24-6'                 # logic revision, reported in the Rev column (a +s<number> suffix = settings changed)
 MODE='summary'              # 'detail' for the second (listener-log detail) sensor
 # Patch numbers or bug numbers that fix CVE-2026-127507 without changing the version: the 21c CSPU, a December
 # patch on top of 19.33 / 23.26.4, or a fix supplied for 11g/12c/18c under extended support. Space-separated.
@@ -123,7 +125,7 @@ in_container() { # pid exe
 # working directory: private, created fresh, never reused
 WORK=$(mktemp -d 2>/dev/null) || { WORK="/tmp/o24chk.$$"; mkdir "$WORK" 2>/dev/null || WORK=''; }
 if [ -z "$WORK" ] || [ ! -d "$WORK" ] || [ "$(owner_of "$WORK")" != "$ME" ]; then
-  out '-' '-' '-' '-' '-' '-' '-' '-' '-' 'REVIEW(no private temp dir)' 'REVIEW' '-' 'REVIEW' '' "$REV"; exit 0
+  out '-' '-' '-' '-' '-' '-' '-' '-' '-' 'REVIEW(no private temp dir)' 'REVIEW' '-' 'REVIEW' '' "$REV" '-'; exit 0
 fi
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
@@ -251,7 +253,7 @@ LOG_LOS=$(read_log 8); LOG_HIS=$(read_log 9); DISC_DN=$(read_log 10)
 # ---------------- no Oracle ----------------
 if [ ! -s "$WORK/inst" ]; then
   if [ "$MODE" = detail ]; then out '-' '-' '-' '-' '-' '-' '-' '-' '-' '-' '-' "$REV"
-  else out '-' '-' '-' '-' '-' '-' '-' '-' '-' 'NoOracle' 'NO-ORACLE' '-' '-' '' "$REV"; fi
+  else out '-' '-' '-' '-' '-' '-' '-' '-' '-' 'NoOracle' 'NO-ORACLE' '-' '-' '' "$REV" '-'; fi
   exit 0
 fi
 
@@ -313,26 +315,42 @@ while IFS='|' read -r sid oh running owner notes; do
     obh=$(run_as "$owner" "$oh" "$bin/orabasehome" | head -1)
     case "$obh" in /*) [ "$obh" != "$oh" ] && dbs="$obh/dbs $oh/dbs" ;; esac
   fi
-  disp=unknown
+  disp=unknown; dbn=''; dun=''; lac=''; pread=n
   for dd in $dbs; do
     for f in "$dd/spfile$sid.ora" "$dd/init$sid.ora"; do
       [ -r "$f" ] || continue
-      # the spfile is binary: split it into printable runs first
+      # the spfile is binary: split it into printable runs first; read DISPATCHERS, and for Data Guard pairing
+      # DB_NAME, DB_UNIQUE_NAME and LOG_ARCHIVE_CONFIG (<SID>.x wins over *.x or a plain x)
       r=$(tr -c '[:print:]' '\n' < "$f" 2>/dev/null | awk -v s="$sid" '
+            BEGIN { np = split("dispatchers db_name db_unique_name log_archive_config", P, " ") }
             { l = tolower($0); if (l ~ /^[ \t]*#/) next
-              if (!match(l, /(^|[^a-z0-9_$#])(([a-z0-9_$#]+|\*)\.)?dispatchers[ \t]*=/)) next
-              k = substr(l, RSTART, RLENGTH); sub(/dispatchers[ \t]*=$/, "", k); sub(/\.$/, "", k); sub(/^[^a-z0-9_$#*]/, "", k)
-              v = substr($0, RSTART + RLENGTH); gsub(/^[ \t]+|[ \t]+$/, "", v)
-              if (k == tolower(s)) { mine = (mf++ ? mine " " : "") v } else if (k == "" || k == "*") { star = (sf++ ? star " " : "") v } }
-            END { if (mf) print "V|" mine; else if (sf) print "V|" star; else print "N|" }')
-      case "$r" in
-        V\|*) disp=${r#V|}; [ -z "$(printf '%s' "$disp" | tr -d "'\" \t")" ] && disp=none ;;
-        *) if grep -a -i 'spfile *=' "$f" >/dev/null 2>&1; then disp='spfile-elsewhere(ASM?)'; continue; fi
-           disp=none ;;
-      esac
+              for (j = 1; j <= np; j++) {
+                if (!match(l, "(^|[^a-z0-9_$#])(([a-z0-9_$#]+|\\*)\\.)?" P[j] "[ \t]*=")) continue
+                k = substr(l, RSTART, RLENGTH); sub(P[j] "[ \t]*=$", "", k); sub(/\.$/, "", k); sub(/^[^a-z0-9_$#*]/, "", k)
+                v = substr($0, RSTART + RLENGTH); gsub(/^[ \t]+|[ \t]+$/, "", v)
+                if (k == tolower(s)) { M[j] = (MF[j]++ ? M[j] " " : "") v } else if (k == "" || k == "*") { S[j] = (SF[j]++ ? S[j] " " : "") v } } }
+            END { for (j = 1; j <= np; j++) { if (MF[j]) print P[j] "|V|" M[j]; else if (SF[j]) print P[j] "|V|" S[j]; else print P[j] "|N|" } }')
+      pv() { printf '%s\n' "$r" | sed -n "s/^$1|V|//p"; }
+      if printf '%s\n' "$r" | grep -q '^dispatchers|V|'; then
+        disp=$(pv dispatchers); [ -z "$(printf '%s' "$disp" | tr -d "'\" \t")" ] && disp=none
+      elif grep -a -i 'spfile *=' "$f" >/dev/null 2>&1; then disp='spfile-elsewhere(ASM?)'; continue
+      else disp=none; fi
+      dbn=$(pv db_name); dun=$(pv db_unique_name); lac=$(pv log_archive_config); pread=y
       break 2
     done
   done
+
+  # Data Guard group: <DB_NAME>[<db_unique_names in DG_CONFIG, sorted>]/<this database's db_unique_name>
+  dg='-'
+  if [ "$pread" = n ]; then dg='?'
+  else
+    dgn=$(printf '%s' "$lac" | tr '[:upper:]' '[:lower:]' | sed -n 's/.*dg_config *= *(\([^)]*\)).*/\1/p' | tr ',' '\n' | tr -d " '\"\t" | grep -v '^$' | sort -u | tr '\n' ',' | sed 's/,$//')
+    case "$dgn" in *,*)
+      dbu=$(printf '%s' "$dbn" | tr -d " '\"\t" | tr '[:lower:]' '[:upper:]')
+      self=$(printf '%s' "$dun" | tr -d " '\"\t" | tr '[:upper:]' '[:lower:]'); [ -n "$self" ] || self=$(printf '%s' "$dbu" | tr '[:upper:]' '[:lower:]')
+      dg="${dbu}[$dgn]/$self" ;;
+    esac
+  fi
 
   # XDB path
   xdb=$(awk -F'|' -v s="$sid" 'toupper($1)==toupper(s) {print $2}' "$WORK/svc" | sort -u | tr '\n' ' ' | sed 's/ *$//')
@@ -421,11 +439,13 @@ while IFS='|' read -r sid oh running owner notes; do
     *) state=REVIEW; action=REVIEW ;;
   esac
   [ "$unreg" = y ] && { state=REVIEW; action=REVIEW; }
+  # a Data Guard member's own log says nothing about the other members: don't advise blocking on it alone
+  case "$dg" in -|'?') ;; *) [ "$action" = BLOCK-NOW ] && { action=CONFIRM-OWNER; notes="$notes dataguard-check-group;"; } ;; esac
 
   if [ "$MODE" = detail ]; then
     out "$sid" "$xdb" "$cb" "$ca" "$ns" "$xl" "${HAND_B:-0}" "${HAND_A:-0}" "$HAND_L" "$LOG_LOS" "$LOG_HIS" "$REV"
   else
-    out "$oh" "$sid" "$running" "$ver" "$ps_" "${xdb:-none}" "$disp" "$HTTP_PORTS" "$EPS" "$verdict" "$state" "$use" "$action" "$notes" "$REV"
+    out "$oh" "$sid" "$running" "$ver" "$ps_" "${xdb:-none}" "$disp" "$HTTP_PORTS" "$EPS" "$verdict" "$state" "$use" "$action" "$notes" "$REV" "$dg"
   fi
 done < "$WORK/inst"
 exit 0

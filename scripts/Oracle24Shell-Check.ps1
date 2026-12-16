@@ -2,10 +2,12 @@
   Oracle24Shell (CVE-2026-127507) exposure check for Windows database servers  (READ-ONLY)
   Tanium sensor (Windows script). No database login is used; runs as SYSTEM. PowerShell 2.0 and later.
 
-  Output (MODE summary): one '|' delimited row per database instance (or one NoOracle row), 15 columns, the same
+  Output (MODE summary): one '|' delimited row per database instance (or one NoOracle row), 16 columns, the same
   as the Unix script:
     OracleHome|SID|Running|Version|PatchStatus|XDBService|Dispatchers|XDBHttpPorts|ListenerEndpoints|
-    Verdict|State|XDBUse|Action|Notes|Rev
+    Verdict|State|XDBUse|Action|Notes|Rev|DGGroup
+  DGGroup pairs Data Guard primaries and standbys, so tools/merge-dataguard.py can give each member the most
+  cautious XDB use of its group.
   Tanium adds the computer name, so there is no host column. Values stay the same between runs unless something
   changed on the server, so rows aggregate across the fleet and a rerun shows only real changes.
   Output (MODE detail, for a second sensor): counts and times from the listener log:
@@ -19,7 +21,7 @@
   Thresholds come from public reporting of Oracle's December 2026 CSPU (15 Dec 2026); verify against Oracle's advisory.
 #>
 # ---------------- settings (same meaning as in the Unix script) ----------------
-$Rev = 'o24-5'                    # logic revision (a +s<number> suffix = settings changed; same number as on Unix)
+$Rev = 'o24-6'                    # logic revision (a +s<number> suffix = settings changed; same number as on Unix)
 $Mode = 'summary'                 # 'detail' for the second (listener-log detail) sensor
 $FixPatches = @()                 # e.g. @('12345678'): counts when <home>\inventory\oneoffs\<patch> exists
 $FixBugs = @()                    # e.g. @('39999999'): counts when any oneoffs\*\etc\config\inventory.xml lists it
@@ -286,7 +288,7 @@ foreach ($line in $winLines) {   # after the hits, so the newest line wins a sam
 # ---------------- no Oracle ----------------
 if (-not $inst.Count) {
   if ($Mode -eq 'detail') { Emit @('-', '-', '-', '-', '-', '-', '-', '-', '-', '-', '-', $Rev) }
-  else { Emit @('-', '-', '-', '-', '-', '-', '-', '-', '-', 'NoOracle', 'NO-ORACLE', '-', '-', '', $Rev) }
+  else { Emit @('-', '-', '-', '-', '-', '-', '-', '-', '-', 'NoOracle', 'NO-ORACLE', '-', '-', '', $Rev, '-') }
   return
 }
 
@@ -350,28 +352,46 @@ foreach ($i in ($inst | Sort-Object SID)) {
   $obh = ''; $obx = Join-Path $bin 'orabasehome.exe'
   if (Test-Path $obx) { $obh = ([string](Invoke-Ora $obx @() $oh '')).Trim() }
   if ($obh -and $obh -ne $oh -and (Test-Path $obh)) { $dirs = @((Join-Path $obh 'database')) + $dirs }
-  $disp = 'unknown'
+  $disp = 'unknown'; $pv = @{}; $pread = $false
   foreach ($dd in $dirs) {
     $done = $false
     foreach ($f in @((Join-Path $dd "SPFILE$sid.ORA"), (Join-Path $dd "INIT$sid.ORA"))) {
       if (-not (Test-Path $f)) { continue }
       $txt = ''; try { $txt = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($f)) } catch { continue }
-      $mine = @(); $star = @()
+      # DISPATCHERS, and for Data Guard pairing DB_NAME, DB_UNIQUE_NAME and LOG_ARCHIVE_CONFIG
+      $mine = @{}; $star = @{}
       foreach ($run in ($txt -split '[^\x20-\x7E]+')) {
         $l = $run.ToLower(); if ($l -match '^[ \t]*#') { continue }
-        $m = [regex]::Match($l, '(^|[^a-z0-9_$#])(([a-z0-9_$#]+|\*)\.)?dispatchers[ \t]*=')
-        if (-not $m.Success) { continue }
-        $k = (($m.Value -replace 'dispatchers[ \t]*=$', '') -replace '\.$', '') -replace '^[^a-z0-9_$#*]', ''
-        $v = $run.Substring($m.Index + $m.Length).Trim(" `t")
-        if ($k -eq $sid.ToLower()) { $mine += $v } elseif ($k -eq '' -or $k -eq '*') { $star += $v }
+        foreach ($pn in @('dispatchers', 'db_name', 'db_unique_name', 'log_archive_config')) {
+          $m = [regex]::Match($l, '(^|[^a-z0-9_$#])(([a-z0-9_$#]+|\*)\.)?' + $pn + '[ \t]*=')
+          if (-not $m.Success) { continue }
+          $k = (($m.Value -replace ($pn + '[ \t]*=$'), '') -replace '\.$', '') -replace '^[^a-z0-9_$#*]', ''
+          $v = $run.Substring($m.Index + $m.Length).Trim(" `t")
+          if ($k -eq $sid.ToLower()) { $mine[$pn] = @($mine[$pn]) + $v } elseif ($k -eq '' -or $k -eq '*') { $star[$pn] = @($star[$pn]) + $v }
+        }
       }
-      if ($mine.Count) { $disp = $mine -join ' ' } elseif ($star.Count) { $disp = $star -join ' ' }
-      elseif ($txt -match '(?i)spfile\s*=') { $disp = 'spfile-elsewhere(ASM?)'; continue }
+      foreach ($pn in @('dispatchers', 'db_name', 'db_unique_name', 'log_archive_config')) {
+        if ($mine.ContainsKey($pn)) { $pv[$pn] = (@($mine[$pn] | Where-Object { $null -ne $_ }) -join ' ') }
+        elseif ($star.ContainsKey($pn)) { $pv[$pn] = (@($star[$pn] | Where-Object { $null -ne $_ }) -join ' ') }
+      }
+      if ($pv.ContainsKey('dispatchers')) { $disp = $pv['dispatchers']; if (-not ($disp -replace "['`" \t]", '')) { $disp = 'none' } }
+      elseif ($txt -match '(?i)spfile\s*=') { $disp = 'spfile-elsewhere(ASM?)'; $pv = @{}; continue }
       else { $disp = 'none' }
-      if (-not ($disp -replace "['`" \t]", '')) { $disp = 'none' }
-      $done = $true; break
+      $pread = $true; $done = $true; break
     }
     if ($done) { break }
+  }
+
+  # Data Guard group: <DB_NAME>[<db_unique_names in DG_CONFIG, sorted>]/<this database's db_unique_name>
+  $dg = '-'
+  if (-not $pread) { $dg = '?' }
+  elseif ([string]$pv['log_archive_config'] -match '(?i)dg_config\s*=\s*\(([^)]*)\)') {
+    $dgn = @($Matches[1].ToLower() -split ',' | ForEach-Object { $_ -replace "[ '`"\t]", '' } | Where-Object { $_ } | Sort-Object -Unique)
+    if ($dgn.Count -ge 2) {
+      $dbu = ([string]$pv['db_name'] -replace "[ '`"\t]", '').ToUpper()
+      $self = ([string]$pv['db_unique_name'] -replace "[ '`"\t]", '').ToLower(); if (-not $self) { $self = $dbu.ToLower() }
+      $dg = $dbu + '[' + ($dgn -join ',') + ']/' + $self
+    }
   }
 
   # XDB path
@@ -439,10 +459,12 @@ foreach ($i in ($inst | Sort-Object SID)) {
     $action = @{ 'DEFAULT-ONLY' = 'BLOCK-NOW'; 'NO-USE-SHORT-LOG' = 'CONFIRM-OWNER'; 'PORT-SET-NO-RECENT-USE' = 'CONFIRM-OWNER'; 'IN-USE(history-unknown)' = 'CONFIRM-OWNER'; 'IN-USE' = 'COORDINATE'; 'NEW-SINCE-DISCLOSURE' = 'INVESTIGATE' }[$use]
     if (-not $action) { $action = 'REVIEW' }
   } else { $state = 'REVIEW'; $action = 'REVIEW' }
+  # a Data Guard member's own log says nothing about the other members: don't advise blocking on it alone
+  if ($dg -ne '-' -and $dg -ne '?' -and $action -eq 'BLOCK-NOW') { $action = 'CONFIRM-OWNER'; $notes += 'dataguard-check-group' }
 
   if ($Mode -eq 'detail') {
     Emit @($sid, $xdb, $c1, $c2, $nsrc, $xl, $hb, $ha, $handLast, $loText, $hiText, $Rev)
   } else {
-    Emit @($oh, $sid, $i.Running, $ver, $patch, $xdb, $disp, $httpTxt, $epsTxt, $verdict, $state, $use, $action, (($notes | ForEach-Object { "$_;" }) -join ' '), $Rev)
+    Emit @($oh, $sid, $i.Running, $ver, $patch, $xdb, $disp, $httpTxt, $epsTxt, $verdict, $state, $use, $action, (($notes | ForEach-Object { "$_;" }) -join ' '), $Rev, $dg)
   }
 }

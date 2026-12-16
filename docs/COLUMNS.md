@@ -2,7 +2,7 @@
 
 The scripts have two modes, set by `MODE` near the top of each script. Make two Tanium sensors from them:
 
-- **Summary sensor** (`MODE='summary'`, the default): 15 columns, one row per database instance. Every value stays the same between runs unless something changed on the server, so rows aggregate across the fleet, and rerunning the question shows only real changes. Use this one to track remediation.
+- **Summary sensor** (`MODE='summary'`, the default): 16 columns, one row per database instance. Every value stays the same between runs unless something changed on the server, so rows aggregate across the fleet, and rerunning the question shows only real changes. Use this one to track remediation.
 - **Detail sensor** (`MODE='detail'`): 12 columns of counts and times from the listener log. These change on every run, so use this sensor to look into a server, not to track the fleet.
 
 Both are `|` delimited. Tanium adds the computer name, so neither has a host column. A server with no Oracle database returns one row with `NoOracle` in `Verdict` and `NO-ORACLE` in `State`.
@@ -25,7 +25,8 @@ Both are `|` delimited. Tanium adds the computer name, so neither has a host col
 | 12 | `XDBUse` | Whether anything has used XDB, from the listener log. | See below. |
 | 13 | `Action` | Suggested next step. | See below. |
 | 14 | `Notes` | Anything that qualifies the row. | See below. |
-| 15 | `Rev` | Logic revision of the script, e.g. `o24-5`, plus `+s<number>` when any setting differs from the shipped default, e.g. `o24-5+s0412`. | When a row changes, this tells you whether the server changed, the script changed, or its settings did. The number is a checksum of the settings and is the same from both scripts when their settings match. |
+| 15 | `Rev` | Logic revision of the script, e.g. `o24-6`, plus `+s<number>` when any setting differs from the shipped default, e.g. `o24-6+s0412`. | When a row changes, this tells you whether the server changed, the script changed, or its settings did. The number is a checksum of the settings and is the same from both scripts when their settings match. |
+| 16 | `DGGroup` | Data Guard group, so primaries and standbys can be paired. | `<DB_NAME>[<db_unique_names in DG_CONFIG>]/<this database's db_unique_name>`, e.g. `ORCL[orcl_a,orcl_b]/orcl_b`, read from `LOG_ARCHIVE_CONFIG`, `DB_NAME` and `DB_UNIQUE_NAME` in the spfile or pfile. The part before the `/` is the same on every member. `-` = not in a Data Guard configuration; `?` = parameters not readable (spfile in ASM). See "Data Guard" below. |
 
 ### PatchStatus
 
@@ -92,6 +93,7 @@ Host-level HTTP handoffs can't be tied to one instance, so they count towards ev
 | `containerised` | The instance runs in another mount namespace (a container); see `REVIEW(containerised)`. |
 | `base-release-only` | Version from `sqlplus -V`'s `Release` line (11g/12c), without the patch level. |
 | `not-run(<reason>)` | An Oracle program was not run, for safety: `runs-as-root` (the process belongs to root, so the program would run as root), `owner-mismatch:<name>` (owned by someone other than the run-as user or root), `writable:<name>` (anyone, or on Windows Everyone/Users/Authenticated Users, can write it), `acl-unreadable:<name>` (Windows: its permissions couldn't be read), `missing:<name>`, `not-owner`, `time-budget` (the run had passed 150 seconds, so no new Oracle command was started). |
+| `dataguard-check-group` | A Data Guard member whose own log shows no XDB use: its `Action` is `CONFIRM-OWNER` rather than `BLOCK-NOW` until the whole group has been checked (see "Data Guard"). |
 | `dispatcher-on:<service>` | A non-XDB service has a dispatcher (shared server). Keep that entry when removing the XDB one. |
 | `spfile-fixed-restart-pending` | The listener still has the XDB service, but the spfile no longer does: it closes at the next restart. |
 | `reverts-on-restart` | The listener has no XDB service, but the spfile still has the entry. |
@@ -100,6 +102,20 @@ Host-level HTTP handoffs can't be tied to one instance, so they count towards ev
 | `log-capped` | The log is longer than `LOG_MAX_BYTES`, so a short window is the script's limit rather than the log's. |
 | `xdb-http-port-open`, `xdb-ftp-port-open(<ports>)` | The server has an XDB HTTP or FTP endpoint. |
 | `fix-patch-N`, `fix-bug-N` | Which `FIX_PATCHES` / `FIX_BUGS` entry matched. |
+
+## Data Guard
+
+A standby's listener log only shows the standby's own traffic. Applications connect to the primary, so a standby will usually look unused even when its primary uses XDB, and after a switchover those users arrive on the standby. Whether a database is safe for the temporary mitigation is therefore a property of the whole Data Guard group, not of one server, and no sensor can see the other server's log.
+
+So the sensor does two things for any database in a Data Guard configuration (`DGGroup` not `-` or `?`): it never says `BLOCK-NOW` on its own (`CONFIRM-OWNER` with the note `dataguard-check-group` instead), and it reports `DGGroup` so the members can be paired after collection. `tools/merge-dataguard.py` does the pairing: give it a CSV export of the summary question (with `Computer Name` if you want hosts named), and it adds three columns to every row:
+
+| Column | Meaning |
+|---|---|
+| `GroupXDBUse` | The most cautious `XDBUse` of any member: `IN-USE`, then `IN-USE(history-unknown)`, `NEW-SINCE-DISCLOSURE`, `UNKNOWN(...)`, `PORT-SET-NO-RECENT-USE`, `NO-USE-SHORT-LOG`, and `DEFAULT-ONLY` last. |
+| `GroupAction` | For `EXPOSED` rows, the action that goes with `GroupXDBUse`. `BLOCK-NOW` only when every member named in `DG_CONFIG` reported and none shows XDB use; a member missing from the results turns it into `CONFIRM-OWNER`. Other rows keep their own `Action`. |
+| `GroupNote` | Which member and host the group value came from, and any member that didn't report. |
+
+Rows outside Data Guard get their own `XDBUse` and `Action` in the group columns, so `GroupAction` can be used for every row. The pairing works whichever side is primary, so it survives a switchover. `python3 tools/merge-dataguard.py export.csv > merged.csv`; it also accepts raw `|` rows with the host name as an extra first field (`--raw`).
 
 ## Detail columns
 

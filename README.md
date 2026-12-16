@@ -22,7 +22,7 @@ Sources: [Xint (the researchers)](https://www.oracle24shell.com/), [Tenable FAQ]
 
 ## What the sensor reports
 
-The summary sensor gives one row per database instance, 15 columns (full reference in [docs/COLUMNS.md](docs/COLUMNS.md)):
+The summary sensor gives one row per database instance, 16 columns (full reference in [docs/COLUMNS.md](docs/COLUMNS.md)):
 
 - **Version and PatchStatus**: `patched(...)`, `UNPATCHED`, `CHECK-CSPU` (21c), `NO-FIX` (11g/12c/18c) or `UNCONFIRMED(version-only)`.
 - **XDBService**, the listener's XDB service for that instance (including the `<DBNAME>XDB.<db_domain>` form), read with `lsnrctl services` from every running listener. If a listener can't be read, it falls back to the `DISPATCHERS` setting in the spfile rather than calling the path closed.
@@ -52,7 +52,7 @@ Create two sensors from the same scripts:
 
 | Sensor | Scripts | Delimiter / columns | Use |
 |---|---|---|---|
-| Oracle24Shell summary | both scripts as shipped (`MODE='summary'`) | pipe, the 15 columns in [docs/COLUMNS.md](docs/COLUMNS.md) | Fleet view and tracking |
+| Oracle24Shell summary | both scripts as shipped (`MODE='summary'`) | pipe, the 16 columns in [docs/COLUMNS.md](docs/COLUMNS.md) | Fleet view and tracking |
 | Oracle24Shell detail | copies with `MODE='detail'` | pipe, 12 columns | Looking into one server |
 
 - **Unix script:** `scripts/Oracle24Shell-Check.sh`. Runs as root, but never runs an Oracle program as root: `oraversion`, `sqlplus`, `orabasehome` and `lsnrctl` are run as the user the database or listener process runs as, and only if the program, its directory and the home are each owned by that user or by root (Grid Infrastructure homes are root-owned) and none is world-writable.
@@ -73,6 +73,10 @@ Run it by hand on one database server first, and compare what it reports with `l
 
 The summary rows are built to be compared run to run: no host column (Tanium adds it), no counts or timestamps, and values that change only when the server does. Schedule the summary question (for example hourly) and group by `State`, or by `State` and `Action`, to watch databases move from `EXPOSED` to `MITIGATED` to `PATCHED`. A database that drops back from `MITIGATED` to `EXPOSED` after a restart is the `MITIGATED-UNTIL-RESTART` case you were warned about. A jump in `NEW-SINCE-DISCLOSURE` is worth a look with the detail sensor. If the script itself changes, the `Rev` column changes, so you can tell a script update from a server change.
 
+### Data Guard
+
+A standby's listener log doesn't show its primary's traffic, so a standby on its own would usually look unused. Whether a database is safe for the temporary mitigation depends on the whole Data Guard group, so the sensor never says `BLOCK-NOW` for a Data Guard member on its own (`CONFIRM-OWNER`, note `dataguard-check-group`), and its `DGGroup` column pairs the members. `tools/merge-dataguard.py` takes a CSV export of the summary question and gives every member the most cautious XDB use of its group (`GroupXDBUse`, `GroupAction`, `GroupNote`); `BLOCK-NOW` comes back only when every member reported and none uses XDB. Details in [docs/COLUMNS.md](docs/COLUMNS.md#data-guard). Mitigations aren't copied between members either: change `DISPATCHERS` on each.
+
 ### Patch settings
 
 At the top of each script:
@@ -90,9 +94,9 @@ Both scripts handle 11g and 12c (and 10g): they read the release from `sqlplus -
 
 ## Testing and limits
 
-`tests/run-tests.sh` builds fake Oracle homes, fake processes, a fake listener and fake listener logs, and runs both scripts against them (100 checks). It needs Linux and root, because it checks that the Unix script really switches to the owner (`nobody` in the test) and never runs a planted program. It passes under `dash` and `bash`, and with both `mawk` and `gawk` (`O24_SH=bash` picks the shell).
+`tests/run-tests.sh` builds fake Oracle homes, fake processes, a fake listener and fake listener logs, and runs both scripts against them (108 checks). It needs Linux and root, because it checks that the Unix script really switches to the owner (`nobody` in the test) and never runs a planted program. It passes under `dash` and `bash`, and with both `mawk` and `gawk` (`O24_SH=bash` picks the shell).
 
-It covers a domain-qualified XDB service, `db_pmon`, stale and mismatched oratab entries, a Grid-style root-owned listener home, hand-written pfiles (no prefix, spaces round `=`, upper case, commented lines), `dispatchers=''`, an spfile in ASM, XDB HTTP and FTP endpoints, an unreadable second listener, root-owned and world-writable homes, a forged unregistered "instance", stale, short, capped, XML-only and FIFO or symlinked listener logs, a 100 MB two-month log, use before and since the disclosure with and without enough history, both log timestamp formats, spfile changes pending restart, `FIX_PATCHES`, `FIX_BUGS`, `REQUIRE_PATCH_EVIDENCE`, `TRUST_FROM`, the settings marker, the detail mode, stable output between runs, and no Oracle. Two checks use live processes on the real kernel: a binary replaced while running, and a process in its own mount namespace running a different binary at the same path. With PowerShell 7 installed it also checks that the Windows script parses, gives the same rows as the Unix script, refuses a Users-writable home or one whose permissions can't be read, and uses no PowerShell 3.0+ features.
+It covers a domain-qualified XDB service, `db_pmon`, stale and mismatched oratab entries, a Grid-style root-owned listener home, hand-written pfiles (no prefix, spaces round `=`, upper case, commented lines), `dispatchers=''`, an spfile in ASM, XDB HTTP and FTP endpoints, an unreadable second listener, root-owned and world-writable homes, a forged unregistered "instance", stale, short, capped, XML-only and FIFO or symlinked listener logs, a 100 MB two-month log, use before and since the disclosure with and without enough history, both log timestamp formats, spfile changes pending restart, Data Guard grouping from spfiles and pfiles and the merge script (raw rows and a CSV export), `FIX_PATCHES`, `FIX_BUGS`, `REQUIRE_PATCH_EVIDENCE`, `TRUST_FROM`, the settings marker, the detail mode, stable output between runs, and no Oracle. Two checks use live processes on the real kernel: a binary replaced while running, and a process in its own mount namespace running a different binary at the same path. With PowerShell 7 installed it also checks that the Windows script parses, gives the same rows as the Unix script, refuses a Users-writable home or one whose permissions can't be read, and uses no PowerShell 3.0+ features.
 
 The mocks can't confirm real Oracle behaviour. In particular, the listener-log patterns (`SERVICE_NAME=<DBNAME>XDB)` and `handoff * http`) follow how these connections are normally logged. Linux is the main Unix target; AIX and Solaris are best effort (no `/proc/<pid>/exe`, so homes come from oratab, and no `timeout` command). Version thresholds come from public reporting of Oracle's December 2026 CSPU, so confirm them against Oracle's advisory.
 

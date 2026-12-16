@@ -72,6 +72,8 @@ REVERT.dispatchers='(PROTOCOL=TCP) (SERVICE=REVERTXDB)'
 *.dispatchers='(PROTOCOL=TCP)'"
 spf db23 CDB23   "*.db_name='CDB23'"
 spf db23 STOP23  "*.db_name='STOP23'
+*.db_unique_name='stop23_a'
+*.log_archive_config='DG_CONFIG=(stop23_a,STOP23_B)'
 *.dispatchers='(PROTOCOL=TCP) (SERVICE=STOP23XDB)'"
 printf "*.db_name='OLD'\n" > "$T/db12/dbs/initOLD.ora"; cp "$T/db12/dbs/initOLD.ora" "$T/db12/database/INITOLD.ORA"
 pf() { printf '%s\n' "$3" > "$T/$1/dbs/init$2.ora"; cp "$T/$1/dbs/init$2.ora" "$T/$1/database/INIT$2.ORA"; }
@@ -79,6 +81,7 @@ pf() { printf '%s\n' "$3" > "$T/$1/dbs/init$2.ora"; cp "$T/$1/dbs/init$2.ora" "$
 pf db19a PF  "db_name=PF
 # dispatchers='(PROTOCOL=TCP)(SERVICE=NOTMEXDB)'
 max_dispatchers = 5
+log_archive_config = 'dg_config=(pf_y, pf)'
 dispatchers = \"(PROTOCOL=TCP)(SERVICE=PFXDB)\""
 pf db19a PFR "db_name=PFR
 DISPATCHERS=\"(PROTOCOL=TCP)(SERVICE=PFRXDB)\""
@@ -212,8 +215,8 @@ fd() { echo "$1" | awk -F'|' -v s="$2" -v c="$3" '$1==s {print $c}'; }   # detai
 
 echo 'Unix script: main scenario'
 OUT=$(run)
-check 'every row has 15 columns'                 "$(echo "$OUT" | awk -F'|' '{print NF}' | sort -u)" 15
-check 'Rev column'                               "$(echo "$OUT" | awk -F'|' '{print $15}' | sort -u)" o24-5
+check 'every row has 16 columns'                 "$(echo "$OUT" | awk -F'|' '{print NF}' | sort -u)" 16
+check 'Rev column'                               "$(echo "$OUT" | awk -F'|' '{print $15}' | sort -u)" o24-6
 check 'instances found (FAKE and stale GONE left out)' "$(echo "$OUT" | cut -d'|' -f2 | sort | tr '\n' ' ')" 'ASMDB CDB23 CTR DB21 EMPTYD EVIL FORGE OLD ORCL PAYDB PF PFR REPL REPLP REVERT STOP23 WW '
 check 'grid-style listener home (root-owned home and bin) is used (R1)' "$(f "$OUT" ORCL 6)|$(f "$OUT" REVERT 11)" 'ORCLXDB.example.com|MITIGATED-UNTIL-RESTART'
 check 'ORCL: 19.21 UNPATCHED, home from /proc'   "$(f "$OUT" ORCL 1)|$(f "$OUT" ORCL 4)|$(f "$OUT" ORCL 5)" "$T/db19a|19.21.0.0.0|UNPATCHED"
@@ -230,7 +233,10 @@ check 'OLD: NO-FIX, path closed, MITIGATED/PATCH' "$(f "$OUT" OLD 10)|$(f "$OUT"
 check 'CDB23: db_pmon found though not in oratab (finding 2)' "$(f "$OUT" CDB23 1)|$(f "$OUT" CDB23 3)" "$T/db23|Y"
 check 'CDB23: connects only since disclosure = INVESTIGATE (finding 9)' "$(f "$OUT" CDB23 12)|$(f "$OUT" CDB23 13)" 'NEW-SINCE-DISCLOSURE|INVESTIGATE'
 check 'CDB23: spfile fixed, restart pending'     "$(f "$OUT" CDB23 14)" 'spfile-fixed-restart-pending;'
-check 'STOP23: stopped, XDB from spfile, EXPOSED' "$(f "$OUT" STOP23 3)|$(f "$OUT" STOP23 6)|$(f "$OUT" STOP23 10)|$(f "$OUT" STOP23 14)" 'N|configured(not-confirmed)|EXPOSED|instance-down;'
+check 'STOP23: stopped, XDB from spfile, EXPOSED' "$(f "$OUT" STOP23 3)|$(f "$OUT" STOP23 6)|$(f "$OUT" STOP23 10)|$(f "$OUT" STOP23 14)" 'N|configured(not-confirmed)|EXPOSED|instance-down; dataguard-check-group;'
+check 'STOP23: Data Guard group from the spfile; BLOCK-NOW held back' "$(f "$OUT" STOP23 16)|$(f "$OUT" STOP23 12)|$(f "$OUT" STOP23 13)" 'STOP23[stop23_a,stop23_b]/stop23_a|DEFAULT-ONLY|CONFIRM-OWNER'
+check 'PF: group from a pfile; db_unique_name defaults to db_name' "$(f "$OUT" PF 16)" 'PF[pf,pf_y]/pf'
+check 'no Data Guard = -, spfile in ASM = ?'     "$(f "$OUT" ORCL 16)|$(f "$OUT" ASMDB 16)" '-|?'
 check 'DB21: CHECK-CSPU, in use, COORDINATE'     "$(f "$OUT" DB21 10)|$(f "$OUT" DB21 12)|$(f "$OUT" DB21 13)" 'EXPOSED?-CHECK-CSPU|IN-USE|COORDINATE'
 check 'REVERT: version from sqlplus Version line' "$(f "$OUT" REVERT 4)|$(f "$OUT" REVERT 14)" '19.21.0.0.0|reverts-on-restart;'
 check 'REVERT: <SID>.dispatchers beats *.dispatchers' "$(f "$OUT" REVERT 7)" "'(PROTOCOL=TCP) (SERVICE=REVERTXDB)'"
@@ -269,7 +275,7 @@ printf '%s\n' "$MAINLOG" > "$LOG"
 CAP=$(( $(printf '%s\n' "$MAINLOG" | tail -3 | wc -c) - 10 ))   # the last two lines and all but the timestamp of a third
 OUTC=$(O24_LOG_MAX=$CAP run)
 like  'capped window: short, and noted (R4)'      "$(f "$OUTC" ORCL 12)|$(f "$OUTC" ORCL 14)" 'NO-USE-SHORT-LOG|*log-capped;'
-like  'changed setting adds +s<checksum> to Rev (Q5)' "$(f "$OUTC" ORCL 15)" 'o24-5+s[0-9][0-9][0-9][0-9]'
+like  'changed setting adds +s<checksum> to Rev (Q5)' "$(f "$OUTC" ORCL 15)" 'o24-6+s[0-9][0-9][0-9][0-9]'
 check 'lines before the cap, and the cut-off line, are not counted' "$(O24_LOG_MAX=$CAP O24_MODE=detail run | awk -F'|' '$1=="DB21" {print $3"|"$4}')" '0|0'
 rm -f "$LOG"
 cat > "$LOGD/alert/log.xml" <<'EOF'
@@ -357,7 +363,28 @@ rm -rf "$T/db21/inventory" "$T/db12/inventory"
 
 echo 'Unix script: no Oracle'
 : > "$T/empty"
-check 'NoOracle row'                             "$(O24_TEST_PROC="$P" O24_TEST_ORATAB="$T/empty" O24_TEST_PS="$T/empty" "$SHX" "$T/check.sh")" '-|-|-|-|-|-|-|-|-|NoOracle|NO-ORACLE|-|-||o24-5'
+check 'NoOracle row'                             "$(O24_TEST_PROC="$P" O24_TEST_ORATAB="$T/empty" O24_TEST_PS="$T/empty" "$SHX" "$T/check.sh")" '-|-|-|-|-|-|-|-|-|NoOracle|NO-ORACLE|-|-||o24-6|-'
+
+echo 'Data Guard merge (tools/merge-dataguard.py)'
+if command -v python3 >/dev/null 2>&1; then
+  MG="$ROOT/tools/merge-dataguard.py"
+  A=$(echo "$OUT" | awk -F'|' '$2=="STOP23"')                       # this side: no XDB use, EXPOSED
+  B=$(echo "$A" | sed 's#/stop23_a$#/stop23_b#; s#|DEFAULT-ONLY|CONFIRM-OWNER|#|IN-USE|COORDINATE|#')   # other side uses XDB
+  O=$(echo "$OUT" | awk -F'|' '$2=="ORCL"')
+  M=$(printf 'dbhost1|%s\ndbhost2|%s\ndbhost1|%s\n' "$A" "$B" "$O" | python3 -I "$MG" --raw)
+  check 'standby gets the primary'"'"'s IN-USE, so no blocking on its own log' "$(echo "$M" | awk -F'|' 'NR==1 {print $(NF-2)"|"$(NF-1)"|"$NF}')" 'IN-USE|COORDINATE|from stop23_b on dbhost2'
+  check 'ungrouped row keeps its own values'     "$(echo "$M" | awk -F'|' 'NR==3 {print $(NF-2)"|"$(NF-1)}')" 'DEFAULT-ONLY|BLOCK-NOW'
+  B2=$(echo "$A" | sed 's#/stop23_a$#/stop23_b#')
+  M2=$(printf 'dbhost1|%s\ndbhost2|%s\n' "$A" "$B2" | python3 -I "$MG" --raw)
+  check 'both members unused: BLOCK-NOW for both' "$(echo "$M2" | awk -F'|' '{print $(NF-1)}' | sort -u)" 'BLOCK-NOW'
+  M3=$(printf 'dbhost1|%s\n' "$A" | python3 -I "$MG" --raw)
+  check 'a member missing from the results: CONFIRM-OWNER' "$(echo "$M3" | awk -F'|' '{print $(NF-1)"|"$NF}')" 'CONFIRM-OWNER|from stop23_a on dbhost1; not reported: stop23_b'
+  { echo 'Computer Name,OracleHome,SID,Running,Version,PatchStatus,XDBService,Dispatchers,XDBHttpPorts,ListenerEndpoints,Verdict,State,XDBUse,Action,Notes,Rev,DGGroup,Count'
+    printf '%s\n%s\n' "dbhost1|$A|1" "dbhost2|$B|1" | python3 -c 'import csv,sys; w=csv.writer(sys.stdout, lineterminator="\n"); [w.writerow(l.rstrip("\n").split("|")) for l in sys.stdin]'
+  } > "$T/export.csv"
+  MC=$(python3 -I "$MG" "$T/export.csv")
+  check 'Tanium CSV export: columns added, values merged' "$(echo "$MC" | head -1 | awk -F, '{print $(NF-2)","$(NF-1)","$NF}')|$(echo "$MC" | python3 -c 'import csv,sys; r=list(csv.reader(sys.stdin)); print(r[1][-2])')" 'GroupXDBUse,GroupAction,GroupNote|COORDINATE'
+else echo '  skip  python3 not installed'; fi
 
 echo 'Unix script: busy listener log (R4)'
 awk 'BEGIN { for (d = 0; d < 61; d++) { day = d < 15 ? sprintf("%02d-OCT-2026", d + 17) : (d < 45 ? sprintf("%02d-NOV-2026", d - 14) : sprintf("%02d-DEC-2026", d - 44)); if (d >= 15 && d < 45 && d - 14 > 30) continue
@@ -428,7 +455,7 @@ EOF
   pick() { for s in $SIDS; do echo "$1" | awk -F'|' -v s="$s" '$2==s'; done | sed 's/oratab-differs; *//'; }
   pickd() { for s in $SIDS; do echo "$1" | awk -F'|' -v s="$s" '$1==s'; done; }
   W=$(O24_TEST_TODAY=2026-12-16 pw)
-  check 'Windows: every row has 15 columns'      "$(echo "$W" | awk -F'|' '{print NF}' | sort -u)" 15
+  check 'Windows: every row has 16 columns'      "$(echo "$W" | awk -F'|' '{print NF}' | sort -u)" 16
   check 'Windows: same rows as Unix for the shared instances' "$(pick "$W")" "$(pick "$OUT")"
   check 'Windows: Users-writable home not run'   "$(f "$W" WEVIL 4)|$(find "$RL" -name 'pwned*' | wc -l | tr -d ' ')" 'unknown|0'
   like  'Windows: reason noted'                  "$(f "$W" WEVIL 14)" '*not-run(writable:*'
@@ -454,7 +481,7 @@ EOF
   printf '<oneoff>\n<bug number="39999999" value="XDB PROTOCOL SERVER"/>\n</oneoff>\n' > "$T/db21/inventory/oneoffs/36000001/etc/config/inventory.xml"
   check 'Windows: FIX_BUGS and REQUIRE'          "$(O24_TEST_TODAY=2026-12-16 O24_FIX_BUGS=39999999 O24_REQUIRE=1 pw | awk -F'|' '$2=="DB21"||$2=="PAYDB" {print $2":"$5}' | sort | tr '\n' ' ')" 'DB21:patched(bug 39999999) PAYDB:UNCONFIRMED(version-only) '
   printf 'function global:Get-WmiObject { @() }\n& %s\n' "'$T/check.ps1'" > "$T/nosvc.ps1"
-  check 'Windows: NoOracle row'                  "$(pwsh -NoProfile -File "$T/nosvc.ps1")" '-|-|-|-|-|-|-|-|-|NoOracle|NO-ORACLE|-|-||o24-5'
+  check 'Windows: NoOracle row'                  "$(pwsh -NoProfile -File "$T/nosvc.ps1")" '-|-|-|-|-|-|-|-|-|NoOracle|NO-ORACLE|-|-||o24-6|-'
   awk 'BEGIN { for (d = 0; d < 61; d++) { day = d < 15 ? sprintf("%02d-OCT-2026", d + 17) : (d < 45 ? sprintf("%02d-NOV-2026", d - 14) : sprintf("%02d-DEC-2026", d - 44)); if (d >= 15 && d < 45 && d - 14 > 30) continue
     for (i = 0; i < 8200; i++) printf "%s %02d:%02d:%02d * (CONNECT_DATA=(SERVICE_NAME=ORCL)(CID=(PROGRAM=app)(HOST=app01)(USER=svc))) * (ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.%d)(PORT=%d)) * establish * ORCL * 0\n", day, int(i / 342), int(i / 6) % 60, i % 60, i % 250, 40000 + i } }' > "$LOG"
   START=$(date +%s); WB=$(O24_TEST_TODAY=2026-12-16 pw); END=$(date +%s)

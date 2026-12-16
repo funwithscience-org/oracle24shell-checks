@@ -14,10 +14,10 @@ Patching remains the fix. This block reduces exposure; it hasn't been proven to 
 
 A database exposes the path when its listener carries a service ending in `XDB` and untrusted hosts can reach the listener. The Tanium sensor reports the same signals across the estate; for a single server, run these as the Oracle software owner.
 
-1. List the listener's services and look for `<DBNAME>XDB` with a `DISPATCHER` handler:
+1. List each listener's services and look for `<DBNAME>XDB` with a `DISPATCHER` handler. A listener with a non-default name needs its name (`ps -ef | grep tnslsnr` shows them all):
 
    ```
-   lsnrctl services
+   lsnrctl services <listener_name>
    ```
 2. Check the dispatcher setting, connected as SYSDBA (in a CDB, from the root):
 
@@ -99,7 +99,7 @@ Notes:
 
 - **RAC:** `SID='*'` applies to every instance; check `lsnrctl services` on each node.
 - **Multitenant:** set it in the CDB root. The XDB service is registered for the container database.
-- **Data Guard:** make the same change on standbys, so the path doesn't come back on switchover.
+- **Data Guard:** make the same change on standbys, so the path doesn't come back on switchover. Parameters aren't shipped with redo, so each member needs its own change. Decide whether a group is safe to block from all its members' XDB use, not one: a standby's log won't show the primary's users (the sensor's `tools/merge-dataguard.py` combines them).
 - **Static entries:** also check `listener.ora` for a hand-added `SID_LIST` entry naming an XDB service. It's rare, but it would keep the path open.
 
 ## Close the dedicated XDB HTTP, HTTPS and FTP ports
@@ -120,6 +120,8 @@ On 9.2 and 10.2, which opened XDB HTTP on 8080 by default, also block 8080 and 2
 ## Restrict who can reach the listener
 
 Limiting port 1521 to the hosts that need it protects against this path and anything else reachable through the listener, whatever the XDB setting. Do this even after patching; for 11g, 12c and 18c it is the main defence.
+
+The XDB service is registered with every listener the instance registers with, not just a default `LISTENER` on 1521: whatever `LOCAL_LISTENER` points at (any name or port) and, on RAC, the SCAN listeners named in `REMOTE_LISTENER`. Restrict all of them. `SHOW PARAMETER local_listener` and `SHOW PARAMETER remote_listener` list them.
 
 - **Network or host firewall:** allow 1521 only from application servers, DBA jump hosts, monitoring and backup servers, and Data Guard or RAC peers.
 - **Oracle valid node checking:** in the server's `sqlnet.ora` (the one under the listener's `TNS_ADMIN`), then restart the listener:
