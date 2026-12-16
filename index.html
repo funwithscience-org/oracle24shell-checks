@@ -42,7 +42,7 @@ p.small{color:var(--mute);font-size:14px}
 <body>
 <header class="band"><div class="wrap">
 <h1>Oracle24Shell checks</h1>
-<p>A read-only Tanium sensor for Linux/Unix and Windows that finds Oracle databases exposed to Oracle24Shell (CVE-2026-127507): version and patch status, whether the vulnerable XDB service is registered, and whether anything actually uses it, so you know which databases you can lock down now and which need their owner first. Its output is stable between runs, so a scheduled question tracks the estate as it gets patched or mitigated. It changes nothing and doesn't log in to any database.</p>
+<p>A read-only Tanium sensor for Linux/Unix and Windows that finds Oracle databases exposed to Oracle24Shell (CVE-2026-127507): version and patch status, whether the vulnerable XDB service is registered, and whether anything actually uses it, so you know which databases you can lock down now and which need their owner first. Its output is stable between runs, so a scheduled question tracks the estate as it gets patched or mitigated. The sensor changes nothing and doesn't log in to any database.</p>
 <div class="cta">
 <a class="btn main" href="https://github.com/funwithscience-org/oracle24shell-checks/archive/refs/heads/main.zip">Download everything (zip)</a>
 <a class="btn alt" href="https://github.com/funwithscience-org/oracle24shell-checks">View on GitHub</a>
@@ -69,6 +69,7 @@ p.small{color:var(--mute);font-size:14px}
 <tr><td><a class="file" href="scripts/Oracle24Shell-Check.ps1" download>Oracle24Shell-Check.ps1</a></td><td>Tanium sensor, Windows script. Runs as SYSTEM, PowerShell 2.0 and later.</td></tr>
 <tr><td><a class="file" href="https://github.com/funwithscience-org/oracle24shell-checks/blob/main/docs/BLOCKING-XDB-HTTP.md">Blocking the XDB HTTP path</a></td><td>The full how-to behind the summary below: checks, RAC, multitenant and Data Guard notes, rollback and verification.</td></tr>
 <tr><td><a class="file" href="https://github.com/funwithscience-org/oracle24shell-checks/blob/main/docs/COLUMNS.md">Column reference</a></td><td>Every column, verdict, state, action and setting.</td></tr>
+<tr><td><a class="file" href="samples/Oracle24Shell-Block.sh" download>Oracle24Shell-Block.sh</a> <em>(sample)</em></td><td><strong>Makes changes with <code>--apply</code>.</strong> Sample remediation script for Linux: removes the default XDB dispatcher entry where every check passes, confirms, and rolls back if it can't. Tested only against a mock database.</td></tr>
 <tr><td><a class="file" href="tools/merge-dataguard.py" download>merge-dataguard.py</a></td><td>Pairs Data Guard primaries and standbys in a CSV export of the sensor's results, so a standby is only called safe to block if its primary is too.</td></tr>
 </tbody></table></div>
 
@@ -105,6 +106,7 @@ ALTER SYSTEM REGISTER;</pre></li>
 <li>If <code>v$dispatcher</code> still shows the old dispatcher, stop it with <code>ALTER SYSTEM SHUTDOWN IMMEDIATE 'D000'</code>. Make sure the spfile holds the new value too, or the next restart reopens the path.</li>
 </ol>
 <p>In a CDB, do it from the root. On RAC, <code>SID='*'</code> covers every instance. Make the same change on Data Guard standbys.</p>
+<p><strong>Sample script.</strong> <a href="samples/Oracle24Shell-Block.sh" download>Oracle24Shell-Block.sh</a> automates this step on Linux for the plain default case only (a single-instance database with exactly the DBCA entry and no shared-server use), and skips everything else with a reason. Run it without options first: it only reports what it would do. Then <code>--apply --sid &lt;SID&gt;</code> on one test database with its DBA. A Data Guard database is changed only after the whole group is checked (<code>--dg-cleared</code>). It has not yet been run against a real database.</p>
 
 <h3>3. Close the separate XDB ports</h3>
 <p>Setting the XDB HTTP, HTTPS and FTP ports to 0 closes their own endpoints (such as EM Express on 5500). On its own it does <em>not</em> close the 1521 path, so do it as well as step 2, not instead.</p>

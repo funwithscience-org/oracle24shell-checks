@@ -2,7 +2,7 @@
 
 A read-only Tanium sensor, with Linux/Unix and Windows scripts, that finds Oracle databases exposed to **Oracle24Shell** (CVE-2026-127507). It tells apart databases that carry the vulnerable XDB service only by default from ones that actually use it, and its output is stable between runs, so a scheduled question shows the estate moving from exposed to mitigated to patched. A how-to shows how to close the path where you can't patch yet.
 
-**The scripts change nothing and don't log in to any database.**
+**The sensor scripts change nothing and don't log in to any database.** The one exception in this repo is the sample remediation script in `samples/`, which is clearly marked and does nothing without `--apply`.
 
 ## The vulnerability in brief
 
@@ -45,6 +45,18 @@ The detail sensor (same script, `MODE='detail'`) gives the counts behind `XDBUse
 ## Closing the path without patching
 
 [docs/BLOCKING-XDB-HTTP.md](docs/BLOCKING-XDB-HTTP.md) walks through it: how to check a database, how to remove the XDB service from `DISPATCHERS` (with RAC, multitenant and Data Guard notes), how to close the dedicated XDB ports, how to restrict who can reach the listener, what stops working, how to roll back, and how to verify. Patching remains the fix; the block is a stopgap.
+
+### Sample remediation script (makes changes)
+
+`samples/Oracle24Shell-Block.sh` automates the `DISPATCHERS` step for the plain default case on Linux, and nothing else. **It is a sample: it has only been run against a mock database, never a real one.** Run plan mode first, then `--apply --sid <SID>` on one test database with its DBA, before any wider use.
+
+- **Plan mode (default)** logs in read-only as SYSDBA (OS authentication, as the instance owner, never as root), runs every check and reports `WOULD-BLOCK` or why it would skip. It changes nothing.
+- **`--apply`** acts only where the sensor says `BLOCK-NOW` and the database confirms the plain case: a running single-instance primary started from an spfile, exactly one `DISPATCHERS` entry that is exactly `(PROTOCOL=TCP)(SERVICE=<name>XDB)`, the same in memory and spfile, and no shared-server connections. It saves a pfile copy and a before-record, runs `ALTER SYSTEM SET dispatchers='' SCOPE=BOTH SID='*'`, and confirms with the database and the sensor that the XDB service has gone. If it can't confirm, it puts the setting back. It never restarts anything or edits `listener.ora` or `sqlnet.ora`.
+- **`--rollback`** puts back what it removed, from its own record.
+- **Data Guard:** a database in Data Guard (judged from the database itself, so an spfile in ASM doesn't hide it) is changed only when its group is passed with `--dg-cleared '<DB_NAME>[<members>]'`. Pass a group only where `tools/merge-dataguard.py` shows `GroupAction` `BLOCK-NOW` for every member. Standbys also need `--include-standby`, and are best done after their primary.
+- **Pinned to the sensor:** it runs the sensor beside it (root-owned, root-writable only) and refuses any other sensor revision than the one it was written for (`SENSOR_REV`, now `o24-6`). Update both together.
+
+Output is one row per instance, `SID|Result|Detail|Rev`, with results such as `WOULD-BLOCK`, `BLOCKED`, `SKIPPED(<reason>)`, `ROLLED-BACK(...)` and `ROLLBACK-FAILED(...)` (which means a DBA is needed at once). A log, the pfile copies and the before-records are kept in `/var/opt/o24block`. A run that is killed leaves `/var/opt/o24block/lock` behind; remove it before the next run.
 
 ## Setting up the sensors in Tanium
 
@@ -99,6 +111,8 @@ Both scripts handle 11g and 12c (and 10g): they read the release from `sqlplus -
 It covers a domain-qualified XDB service, `db_pmon`, stale and mismatched oratab entries, a Grid-style root-owned listener home, hand-written pfiles (no prefix, spaces round `=`, upper case, commented lines), `dispatchers=''`, an spfile in ASM, XDB HTTP and FTP endpoints, an unreadable second listener, root-owned and world-writable homes, a forged unregistered "instance", stale, short, capped, XML-only and FIFO or symlinked listener logs, a 100 MB two-month log, use before and since the disclosure with and without enough history, both log timestamp formats, spfile changes pending restart, Data Guard grouping from spfiles and pfiles and the merge script (raw rows and a CSV export), `FIX_PATCHES`, `FIX_BUGS`, `REQUIRE_PATCH_EVIDENCE`, `TRUST_FROM`, the settings marker, the detail mode, stable output between runs, and no Oracle. Two checks use live processes on the real kernel: a binary replaced while running, and a process in its own mount namespace running a different binary at the same path. With PowerShell 7 installed it also checks that the Windows script parses, gives the same rows as the Unix script, refuses a Users-writable home or one whose permissions can't be read, and uses no PowerShell 3.0+ features.
 
 The mocks can't confirm real Oracle behaviour. In particular, the listener-log patterns (`SERVICE_NAME=<DBNAME>XDB)` and `handoff * http`) follow how these connections are normally logged. Linux is the main Unix target; AIX and Solaris are best effort (no `/proc/<pid>/exe`, so homes come from oratab, and no `timeout` command). Version thresholds come from public reporting of Oracle's December 2026 CSPU, so confirm them against Oracle's advisory.
+
+`tests/run-block-tests.sh` tests the sample remediation script (54 checks) against a mock `sqlplus` that keeps a small "database" in files, the real sensor and a fake listener: plan, apply, a leftover dispatcher, a change the database refuses, an unconfirmed change rolled back, a rollback that fails, rollback mode, standbys, every skip reason including the Data Guard ones, and its own guards. Same needs as the sensor tests (Linux, root).
 
 ## Licence
 

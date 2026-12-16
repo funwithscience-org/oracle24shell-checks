@@ -68,6 +68,8 @@ The log covers only its retention window, so a monthly job can be missed: ask th
 
 Taking the XDB entry out of `DISPATCHERS` stops the database registering `<DBNAME>XDB` with the listener, which is the route the attack uses. Do it in a test database first, with the DBA who owns the system, in a change window.
 
+For the plain default case on Linux, the sample `samples/Oracle24Shell-Block.sh` in the repo does steps 1 to 4 with checks, a confirmation and an automatic roll-back; see the README before using it. It has not yet been run against a real database.
+
 1. Record the current setting for rollback (as SYSDBA; in a CDB, from the root):
 
    ```sql
