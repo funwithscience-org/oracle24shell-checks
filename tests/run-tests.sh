@@ -323,6 +323,8 @@ EOF
   check 'Windows: FIX_BUGS and REQUIRE'          "$(O24_TEST_TODAY=2026-12-16 O24_FIX_BUGS=39999999 O24_REQUIRE=1 pw | awk -F'|' '$2=="DB21"||$2=="PAYDB" {print $2":"$5}' | sort | tr '\n' ' ')" 'DB21:patched(bug 39999999) PAYDB:UNCONFIRMED(version-only) '
   printf 'function global:Get-WmiObject { @() }\n& %s\n' "'$T/check.ps1'" > "$T/nosvc.ps1"
   check 'Windows: NoOracle row'                  "$(pwsh -NoProfile -File "$T/nosvc.ps1")" '-|-|-|-|-|-|-|-|-|NoOracle|NO-ORACLE|-|-||o24-3'
+  PE=$(pwsh -NoProfile -Command "\$t=\$null; \$e=\$null; [void][System.Management.Automation.Language.Parser]::ParseFile('$ROOT/scripts/Oracle24Shell-Check.ps1', [ref]\$t, [ref]\$e); \$e | ForEach-Object { 'line ' + \$_.Extent.StartLineNumber + ': ' + \$_.Message }")
+  check 'Windows script parses with no errors (PowerShell parser)' "$PE" ''
   AUD=$(pwsh -NoProfile -Command "& '$ROOT/tests/ps2-audit.ps1' -Files '$ROOT/scripts/Oracle24Shell-Check.ps1'" | grep -v -e '^==' -e 'cmdlets:')
   check 'Windows script uses no PowerShell 3.0+ features' "$AUD" ''
 else
