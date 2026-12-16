@@ -74,6 +74,8 @@ for s in ORCL TWO RAC1 STBY EXTRA BUSY PFILE NOLOG STICKY NEVER FAILAP DEAD INUS
 # sensor can't see the group); DGU a primary with a standby destination but no DG_CONFIG; DGL a primary whose local
 # spfile the sensor reads (so the sensor itself holds BLOCK-NOW back); DGM a sensor group that disagrees with the database
 for s in STBY STBYRO DGP DGL; do l=$(echo "$s" | tr '[:upper:]' '[:lower:]'); echo "DG_CONFIG=(${l}_a,${l}_b)" > "$T/db/$s/lac"; echo "${l}_a" > "$T/db/$s/dbun"; done
+# STBYRO applies redo (MRP0 running), so the sensor itself holds its BLOCK-NOW back; STBY is a standby whose apply is stopped
+MRP=$(awk '$2=="ora_pmon_STBYRO" {print " " $1 + 5000 " ora_mrp0_STBYRO"}' "$T/ps"); echo "$MRP" >> "$T/ps"
 echo 1 > "$T/db/DGU/sbdest"; echo 'DG_CONFIG=(dgm_a,dgm_b)' > "$T/db/DGM/lac"
 printf "*.db_name='DGL'\n*.db_unique_name='dgl_a'\n*.log_archive_config='DG_CONFIG=(dgl_a,dgl_b)'\n*.dispatchers='(PROTOCOL=TCP) (SERVICE=DGLXDB)'\n" > "$T/db19/dbs/spfileDGL.ora"
 printf "*.db_name='DGM'\n*.db_unique_name='other_a'\n*.log_archive_config='DG_CONFIG=(other_a,other_b)'\n*.dispatchers='(PROTOCOL=TCP) (SERVICE=DGMXDB)'\n" > "$T/db19/dbs/spfileDGM.ora"
@@ -142,10 +144,13 @@ OUT2=$(blk --apply)
 check 'second apply: ORCL already mitigated, nothing resent' "$(r "$OUT2" ORCL)/$(grep -c 'O24:APPLY' "$T/db/ORCL/applied")" 'ALREADY-MITIGATED/1'
 
 echo 'standbys, opted in'
+check 'STBYRO: the sensor holds BLOCK-NOW back (redo apply seen, spfile in ASM)' "$(sh "$T/Oracle24Shell-Check.sh" | awk -F'|' '$2=="STBYRO" {print $13"|"$14}')" 'CONFIRM-OWNER|redo-apply-running; dataguard-check-group;'
+like  'STBYRO: the skip names the group from the database' "$(blk --include-standby --sid STBYRO | awk -F'|' '{print $2"|"$3}')" "SKIPPED(dataguard-group-not-cleared)|*'STBYRO\[stbyro_a,stbyro_b\]'*"
 check 'apply without the flag leaves standbys alone' "$(ls "$T"/db/STBY/applied "$T"/db/STBYRO/applied 2>/dev/null | wc -l | tr -d ' ')" 0
 OUT=$(blk --apply --include-standby --dg-cleared 'STBY[stby_a,stby_b]' --dg-cleared 'STBYRO[stbyro_a,stbyro_b]')
 check 'STBY mounted standby: BLOCKED'   "$(r "$OUT" STBY)/$(ls "$T/svc" | grep -c '^STBY.xdb')" BLOCKED/0
 check 'STBYRO read-only standby: BLOCKED' "$(r "$OUT" STBYRO)" BLOCKED
+
 check 'record says it was a standby'    "$(sed -n 's/^kind=//p' "$T/state/state/STBY.before")" standby
 check 'STBY: rollback works on a standby' "$(r "$(blk --rollback --sid STBY)" STBY)|$(cat "$T/db/STBY/mem")" 'RESTORED|(PROTOCOL=TCP) (SERVICE=STBYXDB)'
 

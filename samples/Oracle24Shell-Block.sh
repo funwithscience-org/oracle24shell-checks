@@ -49,8 +49,8 @@
 # Run plan mode first, then --apply --sid on one test database, with its DBA, before any wider use.
 
 # ---------------- settings ----------------
-REV='o24b-3'
-SENSOR_REV='o24-6'                    # sensor logic revision this script was written against; others are refused
+REV='o24b-4'
+SENSOR_REV='o24-7'                    # sensor logic revision this script was written against; others are refused
 SENSOR="$(dirname "$0")/Oracle24Shell-Check.sh"
 STATE_DIR=/var/opt/o24block
 SQL_TIMEOUT=90                        # seconds for each sqlplus call
@@ -227,8 +227,7 @@ handle() { # the sensor's 16 columns
   dgmember=n
   case "$action|$use|$notes" in
     BLOCK-NOW\|*) ;;
-    CONFIRM-OWNER\|DEFAULT-ONLY\|*dataguard-check-group*) dgmember=y
-      [ -n "$DG_CLEARED" ] || { res "$sid" 'SKIPPED(dataguard-group-not-cleared)' "Data Guard group ${sdg%/*}: run tools/merge-dataguard.py on all members' results; if GroupAction is BLOCK-NOW, rerun with --dg-cleared '${sdg%/*}'"; return 0; } ;;
+    CONFIRM-OWNER\|DEFAULT-ONLY\|*dataguard-check-group*) dgmember=y ;;   # its group is checked against the database below
     *) res "$sid" "SKIPPED(sensor:$action)" "sensor state $state, action $action: not the plain default case"; return 0 ;;
   esac
   [ "$running" = Y ] && [ "$state" = EXPOSED ] && [ "$http" = none ] || { res "$sid" 'SKIPPED(sensor-row)' 'sensor row is not a running, exposed instance without XDB ports'; return 0; }

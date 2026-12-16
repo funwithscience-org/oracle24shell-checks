@@ -21,7 +21,7 @@
 # Tested on Linux; AIX and Solaris are best effort (no /proc/<pid>/exe, so homes come from oratab, and no 'timeout').
 
 # ---------------- settings ----------------
-REV='o24-6'                 # logic revision, reported in the Rev column (a +s<number> suffix = settings changed)
+REV='o24-7'                 # logic revision, reported in the Rev column (a +s<number> suffix = settings changed)
 MODE='summary'              # 'detail' for the second (listener-log detail) sensor
 # Patch numbers or bug numbers that fix CVE-2026-127507 without changing the version: the 21c CSPU, a December
 # patch on top of 19.33 / 23.26.4, or a fix supplied for 11g/12c/18c under extended support. Space-separated.
@@ -440,6 +440,11 @@ while IFS='|' read -r sid oh running owner notes; do
   esac
   [ "$unreg" = y ] && { state=REVIEW; action=REVIEW; }
   # a Data Guard member's own log says nothing about the other members: don't advise blocking on it alone
+  # a standby applying redo (its MRP0 process runs) is in Data Guard even when its spfile can't be read (in ASM)
+  if [ "$running" = Y ] && awk -v s="$sid" '$2 == "ora_mrp0_" s || $2 == "db_mrp0_" s {f = 1} END {exit !f}' "$WORK/ps"; then
+    notes="$notes redo-apply-running;"
+    case "$dg" in -|'?') [ "$action" = BLOCK-NOW ] && { action=CONFIRM-OWNER; notes="$notes dataguard-check-group;"; } ;; esac
+  fi
   case "$dg" in -|'?') ;; *) [ "$action" = BLOCK-NOW ] && { action=CONFIRM-OWNER; notes="$notes dataguard-check-group;"; } ;; esac
 
   if [ "$MODE" = detail ]; then

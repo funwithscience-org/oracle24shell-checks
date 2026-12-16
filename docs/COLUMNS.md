@@ -25,7 +25,7 @@ Both are `|` delimited. Tanium adds the computer name, so neither has a host col
 | 12 | `XDBUse` | Whether anything has used XDB, from the listener log. | See below. |
 | 13 | `Action` | Suggested next step. | See below. |
 | 14 | `Notes` | Anything that qualifies the row. | See below. |
-| 15 | `Rev` | Logic revision of the script, e.g. `o24-6`, plus `+s<number>` when any setting differs from the shipped default, e.g. `o24-6+s0412`. | When a row changes, this tells you whether the server changed, the script changed, or its settings did. The number is a checksum of the settings and is the same from both scripts when their settings match. |
+| 15 | `Rev` | Logic revision of the script, e.g. `o24-7`, plus `+s<number>` when any setting differs from the shipped default, e.g. `o24-7+s0412`. | When a row changes, this tells you whether the server changed, the script changed, or its settings did. The number is a checksum of the settings and is the same from both scripts when their settings match. |
 | 16 | `DGGroup` | Data Guard group, so primaries and standbys can be paired. | `<DB_NAME>[<db_unique_names in DG_CONFIG>]/<this database's db_unique_name>`, e.g. `ORCL[orcl_a,orcl_b]/orcl_b`, read from `LOG_ARCHIVE_CONFIG`, `DB_NAME` and `DB_UNIQUE_NAME` in the spfile or pfile. The part before the `/` is the same on every member. `-` = not in a Data Guard configuration; `?` = parameters not readable (spfile in ASM). See "Data Guard" below. |
 
 ### PatchStatus
@@ -93,6 +93,7 @@ Host-level HTTP handoffs can't be tied to one instance, so they count towards ev
 | `containerised` | The instance runs in another mount namespace (a container); see `REVIEW(containerised)`. |
 | `base-release-only` | Version from `sqlplus -V`'s `Release` line (11g/12c), without the patch level. |
 | `not-run(<reason>)` | An Oracle program was not run, for safety: `runs-as-root` (the process belongs to root, so the program would run as root), `owner-mismatch:<name>` (owned by someone other than the run-as user or root), `writable:<name>` (anyone, or on Windows Everyone/Users/Authenticated Users, can write it), `acl-unreadable:<name>` (Windows: its permissions couldn't be read), `missing:<name>`, `not-owner`, `time-budget` (the run had passed 150 seconds, so no new Oracle command was started). |
+| `redo-apply-running` | Unix: the instance's redo-apply process (`ora_mrp0_<SID>`) is running, so it is a Data Guard standby, even if its spfile can't be read. A standby whose apply is stopped isn't spotted this way. |
 | `dataguard-check-group` | A Data Guard member whose own log shows no XDB use: its `Action` is `CONFIRM-OWNER` rather than `BLOCK-NOW` until the whole group has been checked (see "Data Guard"). |
 | `dispatcher-on:<service>` | A non-XDB service has a dispatcher (shared server). Keep that entry when removing the XDB one. |
 | `spfile-fixed-restart-pending` | The listener still has the XDB service, but the spfile no longer does: it closes at the next restart. |
@@ -107,7 +108,7 @@ Host-level HTTP handoffs can't be tied to one instance, so they count towards ev
 
 A standby's listener log only shows the standby's own traffic. Applications connect to the primary, so a standby will usually look unused even when its primary uses XDB, and after a switchover those users arrive on the standby. Whether a database is safe for the temporary mitigation is therefore a property of the whole Data Guard group, not of one server, and no sensor can see the other server's log.
 
-So the sensor does two things for any database in a Data Guard configuration (`DGGroup` not `-` or `?`): it never says `BLOCK-NOW` on its own (`CONFIRM-OWNER` with the note `dataguard-check-group` instead), and it reports `DGGroup` so the members can be paired after collection. `tools/merge-dataguard.py` does the pairing: give it a CSV export of the summary question (with `Computer Name` if you want hosts named), and it adds three columns to every row:
+So the sensor does two things for any database it can see is in Data Guard, either from its parameter file (`DGGroup` not `-` or `?`) or, on Unix, because it is a standby applying redo (its `ora_mrp0_<SID>` process runs, note `redo-apply-running`), which also catches standbys whose spfile is in ASM: it never says `BLOCK-NOW` on its own (`CONFIRM-OWNER` with the note `dataguard-check-group` instead), and it reports `DGGroup` so the members can be paired after collection. `tools/merge-dataguard.py` does the pairing: give it a CSV export of the summary question (with `Computer Name` if you want hosts named), and it adds three columns to every row:
 
 | Column | Meaning |
 |---|---|

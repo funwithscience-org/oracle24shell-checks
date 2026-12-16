@@ -21,7 +21,7 @@
   Thresholds come from public reporting of Oracle's December 2026 CSPU (15 Dec 2026); verify against Oracle's advisory.
 #>
 # ---------------- settings (same meaning as in the Unix script) ----------------
-$Rev = 'o24-6'                    # logic revision (a +s<number> suffix = settings changed; same number as on Unix)
+$Rev = 'o24-7'                    # logic revision (a +s<number> suffix = settings changed; same number as on Unix)
 $Mode = 'summary'                 # 'detail' for the second (listener-log detail) sensor
 $FixPatches = @()                 # e.g. @('12345678'): counts when <home>\inventory\oneoffs\<patch> exists
 $FixBugs = @()                    # e.g. @('39999999'): counts when any oneoffs\*\etc\config\inventory.xml lists it
