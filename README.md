@@ -48,11 +48,17 @@ Create one sensor with:
 - **Delimiter:** `|`, with the 14 columns in the order in [docs/COLUMNS.md](docs/COLUMNS.md)
 - **Timeout:** about 120 seconds (each Oracle command is limited to 30 seconds)
 
+If a fix arrives as a patch that doesn't change the version number (the 21c CSPU, or a fix Oracle supplies for 11g, 12c or 18c under extended or market-driven support), put its patch number in `FIX_PATCHES` near the top of each script. A home then counts as patched when OPatch has recorded that patch under `$ORACLE_HOME/inventory/oneoffs/<number>`.
+
+### 11g and 12c
+
+Both scripts handle 11g and 12c (and 10g): they read the release from `sqlplus -V`, since `oraversion` only exists from 18c, and set `LD_LIBRARY_PATH` for older homes. The listener checks and logs work the same way. These releases read `NO-FIX` unless a patch listed in `FIX_PATCHES` is applied, so for them blocking the XDB path and restricting the listener are the main defences. On 11g, XML DB is an optional component: a database without it has no XDB service and reads `XDB-path-closed(NO-FIX)`.
+
 Run it by hand on one database server first, and compare what it reports with `lsnrctl services` and the listener log.
 
 ## Testing and limits
 
-`tests/run-tests.sh` builds fake Oracle homes, a fake listener and a fake listener log, and runs both scripts against them. It covers patched, unpatched, 21c, 12c and stopped instances, a database using XDB, no listener, and no Oracle. It also checks that the Windows script gives identical results and uses no PowerShell 3.0+ features. It runs on Linux or macOS (with PowerShell 7 for the Windows half).
+`tests/run-tests.sh` builds fake Oracle homes, a fake listener and a fake listener log, and runs both scripts against them. It covers patched, unpatched, 21c, 12c (version from `sqlplus`, which needs `LD_LIBRARY_PATH`) and stopped instances, `FIX_PATCHES`, an XDB FTP port, a database using XDB, no listener, and no Oracle. It also checks that the Windows script gives identical results and uses no PowerShell 3.0+ features. It runs on Linux or macOS (with PowerShell 7 for the Windows half).
 
 The mocks can't confirm real Oracle behaviour. In particular, the listener-log patterns (`SERVICE_NAME=<DBNAME>XDB)` and `handoff * http`) follow how these connections are normally logged. Linux is the main Unix target; AIX and Solaris are best effort (they lack `/proc/<pid>/environ` and `su -s`). Version thresholds come from public reporting of Oracle's December 2026 CSPU, so confirm them against Oracle's advisory.
 

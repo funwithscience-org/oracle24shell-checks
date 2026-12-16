@@ -12,6 +12,8 @@
     PatchStatus  19c >= 19.33 and 23ai/26ai >= 23.26.4 = patched; 19.3-19.32 and 23.4-23.26.3 = UNPATCHED;
                  21c = CHECK-CSPU (fixed by the December 2026 CSPU, MOS CPU465, which the version can't show);
                  11g / 12c / 18c = NO-FIX (out of support; assume vulnerable)
+                 Any release counts as patched when a patch number listed in $FixPatches (below) is applied.
+                 11g / 12c have no oraversion, so 'sqlplus -V' gives the base release; that's enough to say NO-FIX.
     XDBService   the listener's '<DBNAME>XDB' service for this instance (lsnrctl services on each running
                  Oracle*TNSListener* service); if no listener can be read, the DISPATCHERS setting in the
                  instance's spfile/pfile is used instead
@@ -36,6 +38,13 @@
 #>
 $ErrorActionPreference = 'SilentlyContinue'
 $hostName = $env:COMPUTERNAME
+
+# Patch numbers that fix CVE-2026-127507 without changing the version number: the 21c CSPU, or a fix Oracle
+# supplies for 11g / 12c / 18c under extended or market-driven support. From Oracle's advisory or your support
+# contract, e.g. @('12345678', '23456789'). A home counts as patched when <home>\inventory\oneoffs\<number> exists
+# (where OPatch records each applied patch).
+$FixPatches = @()
+if ($env:O24_FIX_PATCHES) { $FixPatches = @($env:O24_FIX_PATCHES -split ' ' | Where-Object { $_ }) }
 
 function Format-Field([string]$s) { if ($null -eq $s) { return '' }; return (($s -replace '[\|\r\n]', ' ') -replace '\s+', ' ').Trim() }
 function Emit($vals) { Write-Output ((@($hostName) + @($vals) | ForEach-Object { Format-Field ([string]$_) }) -join '|') }
@@ -116,7 +125,7 @@ foreach ($s in $services) {
 if (-not $inst.Count) { Emit @('-', '-', '-', '-', '-', '-', '-', '-', '-', 'NoOracle', '-', '-', ''); return }
 
 # ---------- listeners ----------
-$xdbSvc = @{}; $http = @(); $eps = @(); $lsnTried = $false; $lsnOk = $false
+$xdbSvc = @{}; $http = @(); $ftp = @(); $eps = @(); $lsnTried = $false; $lsnOk = $false
 $xdbCnt = @{}; $xdbLast = @{}; $hand = 0; $handLast = ''; $logOk = $false
 foreach ($s in $services) {
   if ($s.Name -notmatch 'TNSListener' -or $s.State -ne 'Running') { continue }
@@ -141,6 +150,8 @@ foreach ($s in $services) {
   $st = Invoke-Ora $lsnrctl "status $name" $lh $ta
   foreach ($line in ($st -split "`n")) {
     if ($line -match 'Presentation=HTTP' -and $line -match '(?i)PORT=(\d+)') { $http += $Matches[1]; continue }
+    if ($line -match 'Presentation=FTP' -and $line -match '(?i)PORT=(\d+)') { $ftp += $Matches[1]; continue }
+    if ($line -match 'Presentation=') { continue }
     if ($line -match '(?i)\(PROTOCOL=tcp' -and $line -match '(?i)HOST=([^)]+)\).*PORT=(\d+)') { $eps += "$($Matches[1]):$($Matches[2])" }
   }
   # listener log: XDB service connections and HTTP handoffs (last 50 MB)
@@ -190,6 +201,11 @@ foreach ($i in ($inst | Sort-Object SID)) {
   elseif ($maj -eq 23) { $patch = if ($mn -gt 26 -or ($mn -eq 26 -and $pt -ge 4)) { 'patched' } else { 'UNPATCHED' } }
   elseif (@(9, 10, 11, 12, 18) -contains $maj) { $patch = 'NO-FIX' }
   else { $patch = 'UNKNOWN' }
+  if ($patch -ne 'patched') {
+    foreach ($fp in $FixPatches) {
+      if (Test-Path (Join-Path (Join-Path (Join-Path $oh 'inventory') 'oneoffs') $fp)) { $patch = 'patched'; $notes += "fix-patch-$fp"; break }
+    }
+  }
 
   # DISPATCHERS from the spfile (binary, but the parameter is stored as text) or pfile
   $disp = 'unknown'
@@ -222,6 +238,7 @@ foreach ($i in ($inst | Sort-Object SID)) {
     else { $verdict = "REVIEW($patch; XDB path unknown)" }
   } else { $verdict = 'REVIEW(version unknown)' }
   if ($httpTxt -ne 'none' -and $verdict -ne 'patched') { $notes += 'xdb-http-port-open' }
+  if ($ftp.Count -and $verdict -ne 'patched') { $notes += ('xdb-ftp-port-open(' + (@($ftp | Sort-Object -Unique) -join ' ') + ')') }
 
   # is XDB actually used? (listener log)
   $svcs = @($xdb -split ' ' | Where-Object { $_ -match '(?i)XDB$' })

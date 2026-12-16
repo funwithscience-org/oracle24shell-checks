@@ -9,7 +9,7 @@ Both scripts output the same **14 columns**, `|` delimited, one row per database
 | `SID` | Instance name. | ASM and other `+`/`-` instances are skipped. |
 | `Running` | Instance running now. | `Y` / `N` |
 | `Version` | Full version including the Release Update. | From `oraversion -compositeVersion` (18c and later), e.g. `19.21.0.0.0`. Older releases fall back to `sqlplus -V`, which shows only the base release (note `base-release-only`). |
-| `PatchStatus` | Fixed for CVE-2026-127507? | `patched` (19.33+, 23.26.4+); `UNPATCHED` (19.3–19.32, 23.4–23.26.3); `CHECK-CSPU` (21c: fixed by the December 2026 CSPU, which the version can't show; check with `opatch lspatches`); `NO-FIX` (11g, 12c, 18c, out of support); `UNKNOWN`. |
+| `PatchStatus` | Fixed for CVE-2026-127507? | `patched` (19.33+, 23.26.4+); `UNPATCHED` (19.3–19.32, 23.4–23.26.3); `CHECK-CSPU` (21c: fixed by the December 2026 CSPU, which the version can't show; check with `opatch lspatches`); `NO-FIX` (11g, 12c, 18c, out of support); `UNKNOWN`. Any release reads `patched` when a patch number listed in the script's `FIX_PATCHES` is applied (note `fix-patch-<number>`). |
 | `XDBService` | The listener's XDB service for this instance. | e.g. `ORCLXDB` = registered (path open); `none` = the listener carries none; `configured(not-confirmed)` = no listener readable, but `DISPATCHERS` names an XDB service; `not-configured`; `unknown`. |
 | `Dispatchers` | `DISPATCHERS` from the instance's spfile or pfile. | e.g. `'(PROTOCOL=TCP) (SERVICE=ORCLXDB)'`; `none`; `spfile-elsewhere(ASM?)` when the spfile lives in ASM; `unknown`. |
 | `XDBHttpPorts` | Listener endpoints with an HTTP presentation (XDB HTTP/HTTPS ports, often EM Express on 5500). | Port numbers or `none`. |
@@ -17,7 +17,7 @@ Both scripts output the same **14 columns**, `|` delimited, one row per database
 | `Verdict` | Exposure to CVE-2026-127507. | See below. |
 | `XDBUse` | Whether anything has used XDB lately, from the listener log. | See below. |
 | `Action` | Suggested next step. | See below. |
-| `Notes` | Anything that qualifies the row. | `instance-down`, `lsnrctl-unreadable`, `base-release-only`, `xdb-http-port-open`. |
+| `Notes` | Anything that qualifies the row. | `instance-down`, `lsnrctl-unreadable`, `base-release-only` (11g/12c: version from `sqlplus -V`), `xdb-http-port-open`, `xdb-ftp-port-open(<ports>)`, `fix-patch-<number>`. |
 
 ## Verdict
 

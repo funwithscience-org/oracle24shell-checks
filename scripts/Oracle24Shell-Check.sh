@@ -11,6 +11,8 @@
 #   PatchStatus 19c >= 19.33 and 23ai/26ai >= 23.26.4 = patched; 19.3-19.32 and 23.4-23.26.3 = UNPATCHED;
 #               21c = CHECK-CSPU (fixed by the December 2026 CSPU, MOS CPU465, which the version can't show);
 #               11g / 12c / 18c = NO-FIX (out of support; the flaw dates from 2002, so assume vulnerable)
+#               Any release counts as patched when a patch number listed in FIX_PATCHES (below) is applied.
+#               11g / 12c have no oraversion, so 'sqlplus -V' gives the base release; that's enough to say NO-FIX.
 #   XDBService  the listener's '<DBNAME>XDB' service for this instance (lsnrctl services, run as the listener owner);
 #               if lsnrctl can't be read, the DISPATCHERS setting in the instance's spfile/pfile is used instead
 #   Verdict     EXPOSED / EXPOSED-NO-FIX / EXPOSED?-CHECK-CSPU   unpatched and the XDB path is open
@@ -33,6 +35,12 @@
 
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 export PATH
+
+# Patch numbers that fix CVE-2026-127507 without changing the version number: the 21c CSPU, or a fix Oracle
+# supplies for 11g / 12c / 18c under extended or market-driven support. Space-separated, from Oracle's advisory
+# or your support contract, e.g. FIX_PATCHES="12345678 23456789". A home counts as patched when
+# $ORACLE_HOME/inventory/oneoffs/<number> exists (where OPatch records each applied patch).
+FIX_PATCHES="${O24_FIX_PATCHES:-}"
 HOST=$(hostname 2>/dev/null | cut -d. -f1)
 ME=$(id -u 2>/dev/null)
 
@@ -90,7 +98,7 @@ awk '{ for (i=3;i<=NF;i++) if ($i ~ /tnslsnr$/) { name=$(i+1); if (name=="" || n
 while read pid user bin name; do
   lh=$(dirname "$(dirname "$bin")")
   ta=$(proc_env "$pid" TNS_ADMIN)
-  envs="ORACLE_HOME=$lh; export ORACLE_HOME;"
+  envs="ORACLE_HOME=$lh; LD_LIBRARY_PATH=$lh/lib; LIBPATH=$lh/lib; export ORACLE_HOME LD_LIBRARY_PATH LIBPATH;"
   [ -n "$ta" ] && envs="$envs TNS_ADMIN=$ta; export TNS_ADMIN;"
   echo try >> "$WORK/lsn_tried"
   out=$(as_user "$user" "$envs $lh/bin/lsnrctl services $name")
@@ -103,6 +111,7 @@ while read pid user bin name; do
   fi
   st=$(as_user "$user" "$envs $lh/bin/lsnrctl status $name")
   printf '%s\n' "$st" | grep -i 'Presentation=HTTP' | sed -n 's/.*[Pp][Oo][Rr][Tt]=\([0-9]*\).*/\1/p' >> "$WORK/http"
+  printf '%s\n' "$st" | grep -i 'Presentation=FTP' | sed -n 's/.*[Pp][Oo][Rr][Tt]=\([0-9]*\).*/\1/p' >> "$WORK/ftp"
   printf '%s\n' "$st" | grep -i '(PROTOCOL=tcp' | grep -iv 'Presentation=' |
     sed -n 's/.*[Hh][Oo][Ss][Tt]=\([^)]*\)).*[Pp][Oo][Rr][Tt]=\([0-9]*\).*/\1:\2/p' >> "$WORK/eps"
   # listener log: XDB service connections and HTTP handoffs (last 50 MB)
@@ -131,6 +140,7 @@ HAND=$(awk -F'|' '{n+=$1} END {print n+0}' "$WORK/hand")
 HAND_LAST=$(awk -F'|' '$2!="" {l=$2} END {print l}' "$WORK/hand")
 HTTP_PORTS=$( [ -s "$WORK/http" ] && sort -u "$WORK/http" | tr '\n' ' ' | sed 's/ *$//' )
 [ -z "$HTTP_PORTS" ] && HTTP_PORTS=none
+FTP_PORTS=$( [ -s "$WORK/ftp" ] && sort -u "$WORK/ftp" | tr '\n' ' ' | sed 's/ *$//' )
 EPS=$( [ -s "$WORK/eps" ] && sort -u "$WORK/eps" | tr '\n' ' ' | sed 's/ *$//' )
 [ -z "$EPS" ] && EPS=$( [ "$LSN_TRIED" = 1 ] && echo unknown || echo no-listener-running )
 
@@ -143,10 +153,10 @@ while IFS=: read sid oh; do
   # version
   ver=''
   if [ -x "$oh/bin/oraversion" ]; then
-    ver=$(as_user "$owner" "ORACLE_HOME=$oh; export ORACLE_HOME; $oh/bin/oraversion -compositeVersion" | grep -E '^[0-9]+(\.[0-9]+)+' | head -1)
+    ver=$(as_user "$owner" "ORACLE_HOME=$oh; LD_LIBRARY_PATH=$oh/lib; LIBPATH=$oh/lib; export ORACLE_HOME LD_LIBRARY_PATH LIBPATH; $oh/bin/oraversion -compositeVersion" | grep -E '^[0-9]+(\.[0-9]+)+' | head -1)
   fi
   if [ -z "$ver" ] && [ -x "$oh/bin/sqlplus" ]; then
-    ver=$(as_user "$owner" "ORACLE_HOME=$oh; export ORACLE_HOME; $oh/bin/sqlplus -V" | sed -n 's/.*Release \([0-9][0-9.]*\).*/\1/p' | head -1)
+    ver=$(as_user "$owner" "ORACLE_HOME=$oh; LD_LIBRARY_PATH=$oh/lib; LIBPATH=$oh/lib; export ORACLE_HOME LD_LIBRARY_PATH LIBPATH; $oh/bin/sqlplus -V" | sed -n 's/.*Release \([0-9][0-9.]*\).*/\1/p' | head -1)
     [ -n "$ver" ] && notes="$notes base-release-only;"
   fi
   [ -z "$ver" ] && ver=unknown
@@ -161,6 +171,11 @@ while IFS=: read sid oh; do
     *) ps_='UNKNOWN' ;;
   esac
   if [ "$maj" = 19 ] && [ "${mn:-0}" -lt 3 ] 2>/dev/null; then ps_='UNKNOWN'; fi
+  if [ "$ps_" != patched ]; then
+    for fp in $FIX_PATCHES; do
+      if [ -d "$oh/inventory/oneoffs/$fp" ]; then ps_='patched'; notes="$notes fix-patch-$fp;"; break; fi
+    done
+  fi
 
   # dispatchers from spfile / pfile (text inside the binary spfile)
   disp=unknown
@@ -199,6 +214,7 @@ while IFS=: read sid oh; do
     *) verdict='REVIEW(version unknown)' ;;
   esac
   [ "$HTTP_PORTS" != none ] && [ "$verdict" != patched ] && notes="$notes xdb-http-port-open;"
+  [ -n "$FTP_PORTS" ] && [ "$verdict" != patched ] && notes="$notes xdb-ftp-port-open($FTP_PORTS);"
 
   # is XDB actually used? (listener log)
   svcs=$(echo "$xdb" | tr ' ' '\n' | grep -i 'XDB$')

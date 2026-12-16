@@ -17,9 +17,11 @@ like()  { case "$2" in $3) echo "  ok    $1" ;; *) echo "  FAIL  $1 (got '$2', w
 mkhome() { # name version tool(oraversion|sqlplus)
   mkdir -p "$T/$1/bin" "$T/$1/dbs" "$T/$1/database"
   if [ "$3" = oraversion ]; then printf '#!/bin/sh\necho %s\n' "$2" > "$T/$1/bin/oraversion"; fi
-  printf '#!/bin/sh\necho ""\necho "SQL*Plus: Release %s Production"\n' "$2" > "$T/$1/bin/sqlplus"
+  # Unix sqlplus answers only when LD_LIBRARY_PATH points at the home's lib (as older homes need)
+  printf '#!/bin/sh\necho ""\necho "SQL*Plus: Release %s Production"\n' "$2" > "$T/$1/bin/sqlplus.exe"
+  printf '#!/bin/sh\ncase "$LD_LIBRARY_PATH" in *%s/lib*) ;; *) echo "error while loading shared libraries" >&2; exit 127 ;; esac\necho ""\necho "SQL*Plus: Release %s Production"\n' "$1" "$2" > "$T/$1/bin/sqlplus"
   touch "$T/$1/bin/oracle"
-  for f in "$T/$1/bin/"*; do chmod +x "$f"; cp "$f" "$f.exe"; done
+  for f in "$T/$1/bin/"*; do chmod +x "$f"; case "$f" in *.exe) ;; *) [ -e "$f.exe" ] || cp "$f" "$f.exe" ;; esac; done
 }
 mkhome db19a 19.21.0.0.0 oraversion     # ORCL   unpatched 19c, XDB registered
 mkhome db19b 19.33.0.0.0 oraversion     # PAYDB  patched 19c
@@ -57,6 +59,7 @@ Listener Log File         $LOG/alert/log.xml
 Listening Endpoints Summary...
   (DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=db1.example.internal)(PORT=1521)))
   (DESCRIPTION=(ADDRESS=(PROTOCOL=ipc)(KEY=EXTPROC1521)))
+  (DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=db1.example.internal)(PORT=2100))(Presentation=FTP)(Session=RAW))
 The command completed successfully
 X
 fi
@@ -98,6 +101,14 @@ check 'ORCL: EXPOSED'                            "$(col "$OUT" ORCL 11)" EXPOSED
 check 'ORCL: default only, BLOCK-NOW'            "$(col "$OUT" ORCL 12)/$(col "$OUT" ORCL 13)" DEFAULT-ONLY/BLOCK-NOW
 check 'PAYDB 19.33: patched'                     "$(col "$OUT" PAYDB 11)" patched
 check 'OLD 12c: NO-FIX, path closed'             "$(col "$OUT" OLD 11)" 'XDB-path-closed(NO-FIX)'
+check 'OLD 12c: version from sqlplus (needs LD_LIBRARY_PATH)' "$(col "$OUT" OLD 5)" 12.1.0.2.0
+check 'FTP endpoint kept out of ListenerEndpoints' "$(col "$OUT" ORCL 10)" db1.example.internal:1521
+like  'FTP port noted'                           "$(col "$OUT" ORCL 14)" '*xdb-ftp-port-open(2100)*'
+mkdir -p "$T/db21/inventory/oneoffs/88888888" "$T/db12/inventory/oneoffs/77777777"
+OUTF=$(O24_FIX_PATCHES="88888888 99999999" O24_TEST_NOSU=1 O24_TEST_ORATAB="$T/oratab" O24_TEST_PS="$T/ps" sh "$SH")
+check 'FIX_PATCHES: 21c with the listed patch is patched' "$(col "$OUTF" DB21 6)/$(col "$OUTF" DB21 11)" patched/patched
+like  'FIX_PATCHES: noted'                       "$(col "$OUTF" DB21 14)" '*fix-patch-88888888*'
+check 'FIX_PATCHES: other patches ignored (12c stays NO-FIX)' "$(col "$OUTF" OLD 6)" NO-FIX
 check 'CDB23 stopped: XDB from spfile, EXPOSED'  "$(col "$OUT" CDB23 7)/$(col "$OUT" CDB23 11)" 'configured(not-confirmed)/EXPOSED'
 like  'DB21 21c: in use, COORDINATE'             "$(col "$OUT" DB21 12)/$(col "$OUT" DB21 13)" 'IN-USE(xdb-connects:1 *)/COORDINATE'
 check 'DB21: CHECK-CSPU'                         "$(col "$OUT" DB21 11)" 'EXPOSED?-CHECK-CSPU'
@@ -129,6 +140,8 @@ EOF
   W=$(pwsh -NoProfile -File "$T/harness.ps1")
   U=$(echo "$OUT" | cut -d'|' -f3-14 | sed "s#$T/##g")
   check 'Windows output identical to Unix (columns 3-14)' "$(echo "$W" | cut -d'|' -f3-14 | sed "s#$T/##g")" "$U"
+  WF=$(O24_FIX_PATCHES="88888888" pwsh -NoProfile -File "$T/harness.ps1")
+  check 'Windows FIX_PATCHES: 21c patched' "$(col "$WF" DB21 6)" patched
   W2=$(pwsh -NoProfile -File "$T/harness.ps1" -NoListener)
   check 'Windows, no listener: ORCL falls back to spfile' "$(col "$W2" ORCL 11)" EXPOSED
   AUD=$(pwsh -NoProfile -Command "& '$ROOT/tests/ps2-audit.ps1' -Files '$PS1'" | grep -v -e '^==' -e 'cmdlets:')
