@@ -80,7 +80,8 @@ p.small{color:var(--mute);font-size:14px}
 <tr><td><code>NO-USE-SHORT-LOG</code></td><td>No use logged, but the log covers less than 30 days</td><td><code>CONFIRM-OWNER</code>, then block</td></tr>
 <tr><td><code>PORT-SET-NO-RECENT-USE</code></td><td>An XDB HTTP port is set (often EM Express) but nothing used it</td><td><code>CONFIRM-OWNER</code>, then block</td></tr>
 <tr><td><code>IN-USE</code></td><td>Something used the XDB service or its HTTP ports before the disclosure</td><td><code>COORDINATE</code>: restrict the listener and patch</td></tr>
-<tr><td><code>NEW-SINCE-DISCLOSURE</code></td><td>XDB use, but only since 15 December 2026</td><td><code>INVESTIGATE</code>: could be scanning or an attack</td></tr>
+<tr><td><code>NEW-SINCE-DISCLOSURE</code></td><td>XDB use only since 15 December 2026, in a log that reaches well before it</td><td><code>INVESTIGATE</code>: could be scanning or an attack</td></tr>
+<tr><td><code>IN-USE(history-unknown)</code></td><td>XDB use since the disclosure, but the log is too recent to say whether it's new</td><td><code>CONFIRM-OWNER</code></td></tr>
 </tbody></table></div>
 <p>A second sensor (the same script with <code>MODE='detail'</code>) shows the counts behind this: connections before and since the disclosure, how many sources, and the last one seen.</p>
 

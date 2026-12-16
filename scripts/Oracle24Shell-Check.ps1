@@ -19,13 +19,14 @@
   Thresholds come from public reporting of Oracle's December 2026 CSPU (15 Dec 2026); verify against Oracle's advisory.
 #>
 # ---------------- settings (same meaning as in the Unix script) ----------------
-$Rev = 'o24-3'
+$Rev = 'o24-4'                    # logic revision (a +s<number> suffix = settings changed; same number as on Unix)
 $Mode = 'summary'                 # 'detail' for the second (listener-log detail) sensor
 $FixPatches = @()                 # e.g. @('12345678'): counts when <home>\inventory\oneoffs\<patch> exists
 $FixBugs = @()                    # e.g. @('39999999'): counts when any oneoffs\*\etc\config\inventory.xml lists it
 $RequirePatchEvidence = 0         # 1 = a version at or above the threshold is not enough on its own
-$Disclosure = [datetime]'2026-12-15'
-$LogMaxBytes = 52428800
+$TrustFrom = @()                  # e.g. @('19.34', '23.26.5'): fixed by version alone even with RequirePatchEvidence = 1
+$DisclosureText = '2026-12-15'    # XDB use first seen after this date may be scanning or attack traffic
+$LogMaxBytes = 1073741824         # read at most the last 1 GB of each listener log (only XDB/handoff lines are parsed)
 $StaleDays = 2
 $MinWindowDays = 30
 $Testing = 0                      # tests/run-tests.sh sets this to 1 in its own copy; never set it here
@@ -38,6 +39,15 @@ if ($Testing -eq 1) {
   if ($env:O24_FIX_BUGS) { $FixBugs = @($env:O24_FIX_BUGS -split ' ' | Where-Object { $_ }) }
   if ($env:O24_REQUIRE) { $RequirePatchEvidence = [int]$env:O24_REQUIRE }
   if ($env:O24_MODE) { $Mode = $env:O24_MODE }
+  if ($env:O24_TRUST) { $TrustFrom = @($env:O24_TRUST -split ' ' | Where-Object { $_ }) }
+  if ($env:O24_LOG_MAX) { $LogMaxBytes = [int64]$env:O24_LOG_MAX }
+}
+$Disclosure = [datetime]$DisclosureText
+# settings marker: if any setting differs from the shipped default, Rev gets +s<checksum> (the same as on Unix)
+$settings = (($FixPatches -join ' '), ($FixBugs -join ' '), $RequirePatchEvidence, ($TrustFrom -join ' '), $DisclosureText, $LogMaxBytes, $StaleDays, $MinWindowDays) -join ';'
+if ($settings -ne ';;0;;2026-12-15;1073741824;2;30') {
+  $h = 0; foreach ($ch in $settings.ToCharArray()) { $c = '0123456789'.IndexOf($ch); if ($c -lt 0) { $c = 10 }; $h = ($h * 31 + $c) % 9973 }
+  $Rev = $Rev + '+s' + $h.ToString('0000')
 }
 
 function Format-Field([string]$s) { if ($null -eq $s) { return '' }; return (($s -replace '[\|\r\n]', ' ') -replace '\s+', ' ').Trim() }
@@ -60,7 +70,7 @@ function Test-Unsafe([string]$path) {
         if ($LowSids -notcontains $r.IdentityReference.Value) { continue }
         if (([int64]$r.FileSystemRights) -band $WriteMask) { return "writable:$(Split-Path $p -Leaf)" }
       }
-    } catch {}
+    } catch { return "acl-unreadable:$(Split-Path $p -Leaf)" }   # fail closed: everything here runs as SYSTEM
   }
   return ''
 }
@@ -141,7 +151,7 @@ foreach ($s in $services) {
 
 # ---------------- listeners ----------------
 $xdbSvc = @{}; $seen = @{}; $dispSvc = @{}; $http = @(); $ftp = @(); $eps = @(); $logs = @()
-$lsnTried = $false; $lsnBad = $false
+$lsnTried = $false; $lsnBad = $false; $lsnWhy = ''
 foreach ($s in $services) {
   if ($s.Name -notmatch 'TNSListener' -or $s.State -ne 'Running') { continue }
   $lsnTried = $true
@@ -150,8 +160,11 @@ foreach ($s in $services) {
   $name = ($s.Name -split 'TNSListener', 2)[1]; if (-not $name) { $name = 'LISTENER' }
   $ta = Get-TnsAdmin $lh
   $lsnrctl = Join-Path (Join-Path $lh 'bin') 'lsnrctl.exe'
+  $script:LastRefusal = ''
   $out = Invoke-Ora $lsnrctl @('services', $name) $lh $ta
-  if ($out -notmatch 'Service "') { $lsnBad = $true; continue }
+  if ($out -notmatch 'Service "') {
+    $lsnBad = $true; if (-not $lsnWhy) { $lsnWhy = $(if ($script:LastRefusal) { $script:LastRefusal } else { 'no-output' }) }; continue
+  }
   $svc = ''; $cur = ''
   foreach ($line in ($out -split "`n")) {
     if ($line -match '^Service "([^"]+)"') { $svc = $Matches[1]; $cur = ''; continue }
@@ -181,46 +194,86 @@ foreach ($s in $services) {
     $t = Join-Path (Join-Path (Split-Path (Split-Path $logf -Parent) -Parent) 'trace') ($name.ToLower() + '.log')
     if (Test-Path $t) { $logf = $t }
   }
-  if ($logf -and (Test-Path $logf) -and ($logs -notcontains $logf)) { $logs += $logf }
+  if ($logf -and (Test-Path $logf -PathType Leaf) -and ($logs -notcontains $logf)) { $logs += $logf }   # a file, nothing else
 }
 function Join-Sorted($a) { return (@($a | Sort-Object -Unique) -join ' ') }
 $httpTxt = if ($http.Count) { Join-Sorted $http } else { 'none' }
 $ftpTxt = if ($ftp.Count) { Join-Sorted $ftp } else { '' }
 $epsTxt = if ($eps.Count) { Join-Sorted $eps } elseif ($lsnTried) { 'unknown' } else { 'no-listener-running' }
 
-# ---------------- listener log: one streaming pass over the last LogMaxBytes of each log ----------------
+# ---------------- listener log ----------------
+# For each log: the first and last timestamped lines of the window (the last LogMaxBytes), plus only the lines that
+# mention XDB or a handoff, found with a fast ordinal search over large blocks rather than line by line.
 $names = @()
 foreach ($k in @($xdbSvc.Keys)) { foreach ($sv in $xdbSvc[$k]) { $u = $sv.ToUpper(); $names += $u; $names += ($u -split '\.')[0] } }
 $names = @($names | Sort-Object -Unique)
 $cb = @{}; $ca = @{}; $srcs = @{}; $last = @{}; $lastDay = @{}; $hb = 0; $ha = 0; $handLast = ''
-$lo = $null; $hi = $null; $loText = ''; $hiText = ''; $logOk = $false
+$lo = $null; $hi = $null; $loText = ''; $hiText = ''; $logOk = $false; $capped = $false; $logPartial = $false
+$clock = [System.Diagnostics.Stopwatch]::StartNew()   # log reads stop after 120 s in total
+$hits = New-Object System.Collections.ArrayList; $winLines = @()
+function Read-Block($fs, [int64]$pos, [int]$len) {
+  $buf = New-Object byte[] $len; [void]$fs.Seek($pos, [System.IO.SeekOrigin]::Begin)
+  $n = $fs.Read($buf, 0, $len); return [System.Text.Encoding]::ASCII.GetString($buf, 0, [Math]::Max(0, $n))
+}
+function Get-Stamped([string]$text) { @($text -split "`n" | ForEach-Object { ($_ -replace '^\s*<txt>', '').TrimEnd("`r") } | Where-Object { $_ -match '^(\d{2}-[A-Za-z]{3}-\d{4} |\d{4}-\d{2}-\d{2}[T ])' }) }
 foreach ($lf in $logs) {
-  $fs = $null; $sr = $null
+  $fs = $null
   try {
     $fs = New-Object System.IO.FileStream($lf, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-    [void]$fs.Seek([Math]::Max([long]0, $fs.Length - $LogMaxBytes), [System.IO.SeekOrigin]::Begin)
-    $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::ASCII)
     $logOk = $true
-    while ($null -ne ($line = $sr.ReadLine())) {
-      if ($line -match '^\s*<txt>') { $line = $line -replace '^\s*<txt>', '' }   # log.xml keeps each entry on a <txt> line
-      $stamp = $null
-      if ($line.Length -ge 10 -and [char]::IsDigit($line[0])) { $stamp = Get-LineStamp $line }
-      if ($stamp) {
-        if ($null -eq $lo -or $stamp.Day -lt $lo) { $lo = $stamp.Day; $loText = $stamp.Text }
-        if ($null -eq $hi -or $stamp.Day -ge $hi) { $hi = $stamp.Day; $hiText = $stamp.Text }
-      }
-      $before = ($stamp -and $stamp.Day -lt $Disclosure)
-      $u = $line.ToUpper()
-      if ($u.IndexOf('HANDOFF * HTTP') -ge 0) { if ($before) { $hb++ } else { $ha++ }; if ($stamp) { $handLast = $stamp.Text }; continue }
-      if ($u.IndexOf('XDB') -lt 0) { continue }
-      foreach ($n in $names) {
-        if ($u.IndexOf('SERVICE_NAME=' + $n + ')') -lt 0) { continue }
-        if ($before) { $cb[$n] = 1 + [int]$cb[$n] } else { $ca[$n] = 1 + [int]$ca[$n] }
-        if ($stamp -and ($null -eq $lastDay[$n] -or $stamp.Day -ge $lastDay[$n])) { $lastDay[$n] = $stamp.Day; $last[$n] = $stamp.Text }
-        if ($u -match '\(ADDRESS=\(PROTOCOL=TCPS?\)\(HOST=([^)]*)\)') { $srcs["$n|$($Matches[1])"] = $true }
+    if ($fs.Length -gt $LogMaxBytes) { $capped = $true }
+    $start = [Math]::Max([int64]0, $fs.Length - $LogMaxBytes)
+    $w = Get-Stamped (Read-Block $fs $start ([int][Math]::Min(1048576, $fs.Length - $start))); if ($w.Count) { $winLines += $w[0] }
+    $tail = [Math]::Max($start, $fs.Length - 1048576)
+    $w = Get-Stamped (Read-Block $fs $tail ([int]($fs.Length - $tail))); if ($w.Count) { $winLines += $w[$w.Count - 1] }
+    [void]$fs.Seek($start, [System.IO.SeekOrigin]::Begin)
+    $buf = New-Object byte[] 4194304; $carry = ''; $skip = ($start -gt 0)   # a cut-off first line is dropped
+    while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+      if ($clock.Elapsed.TotalSeconds -gt 120) { $logPartial = $true; break }
+      $text = $carry + [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
+      if ($skip) { $nl = $text.IndexOf("`n"); if ($nl -lt 0) { $carry = ''; continue }; $text = $text.Substring($nl + 1); $skip = $false }
+      $cut = $text.LastIndexOf("`n")
+      if ($cut -lt 0) { $carry = $(if ($text.Length -gt 1048576) { '' } else { $text }); continue }
+      $carry = $text.Substring($cut + 1); $text = $text.Substring(0, $cut + 1)
+      $taken = @{}
+      foreach ($needle in @('XDB', 'HANDOFF')) {
+        $p = 0
+        while (($p = $text.IndexOf($needle, $p, [StringComparison]::OrdinalIgnoreCase)) -ge 0) {
+          $ls = $text.LastIndexOf("`n", $p) + 1; $le = $text.IndexOf("`n", $p)
+          if (-not $taken.ContainsKey($ls)) { $taken[$ls] = $true; [void]$hits.Add(@($ls, $text.Substring($ls, $le - $ls))) }
+          $p = $le + 1
+        }
       }
     }
-  } catch {} finally { if ($sr) { $sr.Close() } elseif ($fs) { $fs.Close() } }
+    if ($carry) { foreach ($needle in @('XDB', 'HANDOFF')) { if ($carry.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { [void]$hits.Add(@(0, $carry)); break } } }
+  } catch {} finally { if ($fs) { $fs.Close() } }
+}
+foreach ($hit in $hits) {
+  $line = ([string]$hit[1]).TrimEnd("`r")
+  if ($line -match '^\s*<txt>') { $line = $line -replace '^\s*<txt>', '' }   # log.xml keeps each entry on a <txt> line
+  $stamp = $null
+  if ($line.Length -ge 10 -and [char]::IsDigit($line[0])) { $stamp = Get-LineStamp $line }
+  if ($stamp) {
+    if ($null -eq $lo -or $stamp.Day -lt $lo) { $lo = $stamp.Day; $loText = $stamp.Text }
+    if ($null -eq $hi -or $stamp.Day -ge $hi) { $hi = $stamp.Day; $hiText = $stamp.Text }
+  }
+  $before = ($stamp -and $stamp.Day -lt $Disclosure)
+  $u = $line.ToUpper()
+  if ($u.IndexOf('HANDOFF * HTTP') -ge 0) { if ($before) { $hb++ } else { $ha++ }; if ($stamp) { $handLast = $stamp.Text }; continue }
+  if ($u.IndexOf('XDB') -lt 0) { continue }
+  foreach ($n in $names) {
+    if ($u.IndexOf('SERVICE_NAME=' + $n + ')') -lt 0) { continue }
+    if ($before) { $cb[$n] = 1 + [int]$cb[$n] } else { $ca[$n] = 1 + [int]$ca[$n] }
+    if ($stamp -and ($null -eq $lastDay[$n] -or $stamp.Day -ge $lastDay[$n])) { $lastDay[$n] = $stamp.Day; $last[$n] = $stamp.Text }
+    if ($u -match '\(ADDRESS=\(PROTOCOL=TCPS?\)\(HOST=([^)]*)\)') { $srcs["$n|$($Matches[1])"] = $true }
+  }
+}
+foreach ($line in $winLines) {   # after the hits, so the newest line wins a same-day tie, as on Unix
+  $stamp = Get-LineStamp $line
+  if ($stamp) {
+    if ($null -eq $lo -or $stamp.Day -lt $lo) { $lo = $stamp.Day; $loText = $stamp.Text }
+    if ($null -eq $hi -or $stamp.Day -ge $hi) { $hi = $stamp.Day; $hiText = $stamp.Text }
+  }
 }
 
 # ---------------- no Oracle ----------------
@@ -261,6 +314,14 @@ foreach ($i in ($inst | Sort-Object SID)) {
   elseif ($maj -eq 23) { $patch = if ($mn -gt 26 -or ($mn -eq 26 -and $pt -ge 4)) { 'patched(version)' } else { 'UNPATCHED' } }
   elseif (@(9, 10, 11, 12, 18) -contains $maj) { $patch = 'NO-FIX' }
   else { $patch = 'UNKNOWN' }
+  $trusted = $false
+  foreach ($tf in $TrustFrom) {
+    $a = $ver -split '\.'; $b = $tf -split '\.'
+    if ($a[0] -ne $b[0]) { continue }
+    $ge = $true
+    for ($ix = 1; $ix -lt $b.Count; $ix++) { $x = 0; if ($ix -lt $a.Count) { [void][int]::TryParse($a[$ix], [ref]$x) }; if ($x -gt [int]$b[$ix]) { break }; if ($x -lt [int]$b[$ix]) { $ge = $false; break } }
+    if ($ge) { $trusted = $true; $patch = 'patched(version)'; break }
+  }
   $fixed = ''
   $oneoffs = Join-Path (Join-Path $oh 'inventory') 'oneoffs'
   foreach ($fp in $FixPatches) { if (Test-Path (Join-Path $oneoffs $fp)) { $fixed = "patch $fp"; break } }
@@ -274,9 +335,10 @@ foreach ($i in ($inst | Sort-Object SID)) {
     }
   }
   if ($fixed) { $patch = "patched($fixed)" }
-  elseif ($patch -eq 'patched(version)' -and $RequirePatchEvidence -eq 1) { $patch = 'UNCONFIRMED(version-only)' }
+  elseif ($patch -eq 'patched(version)' -and $RequirePatchEvidence -eq 1 -and -not $trusted) { $patch = 'UNCONFIRMED(version-only)' }
 
-  # DISPATCHERS: <SID>.dispatchers wins over *.dispatchers; max_dispatchers is ignored
+  # DISPATCHERS: <SID>.dispatchers wins over *.dispatchers or a plain dispatchers (pfile); spaces round '=' and any
+  # case are allowed; max_dispatchers and commented lines are ignored; '' means none
   $dirs = @(Join-Path $oh 'database')
   $obh = ''; $obx = Join-Path $bin 'orabasehome.exe'
   if (Test-Path $obx) { $obh = ([string](Invoke-Ora $obx @() $oh '')).Trim() }
@@ -287,17 +349,19 @@ foreach ($i in ($inst | Sort-Object SID)) {
     foreach ($f in @((Join-Path $dd "SPFILE$sid.ORA"), (Join-Path $dd "INIT$sid.ORA"))) {
       if (-not (Test-Path $f)) { continue }
       $txt = ''; try { $txt = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($f)) } catch { continue }
-      $mine = ''; $star = ''
+      $mine = @(); $star = @()
       foreach ($run in ($txt -split '[^\x20-\x7E]+')) {
-        $pos = $run.ToLower().IndexOf('.dispatchers=')
-        if ($pos -lt 0) { continue }
-        $k = $run.Substring(0, $pos) -replace '.*[^A-Za-z0-9_$#*]', ''
-        $v = $run.Substring($pos + 13)
-        if ($k.ToUpper() -eq $sid.ToUpper()) { $mine = $v } elseif ($k -eq '*') { $star = $v }
+        $l = $run.ToLower(); if ($l -match '^[ \t]*#') { continue }
+        $m = [regex]::Match($l, '(^|[^a-z0-9_$#])(([a-z0-9_$#]+|\*)\.)?dispatchers[ \t]*=')
+        if (-not $m.Success) { continue }
+        $k = (($m.Value -replace 'dispatchers[ \t]*=$', '') -replace '\.$', '') -replace '^[^a-z0-9_$#*]', ''
+        $v = $run.Substring($m.Index + $m.Length).Trim(" `t")
+        if ($k -eq $sid.ToLower()) { $mine += $v } elseif ($k -eq '' -or $k -eq '*') { $star += $v }
       }
-      if ($mine) { $disp = $mine } elseif ($star) { $disp = $star }
+      if ($mine.Count) { $disp = $mine -join ' ' } elseif ($star.Count) { $disp = $star -join ' ' }
       elseif ($txt -match '(?i)spfile\s*=') { $disp = 'spfile-elsewhere(ASM?)'; continue }
       else { $disp = 'none' }
+      if (-not ($disp -replace "['`" \t]", '')) { $disp = 'none' }
       $done = $true; break
     }
     if ($done) { break }
@@ -311,12 +375,13 @@ foreach ($i in ($inst | Sort-Object SID)) {
   if ($xdb) { $path = 'open'; if ($disp -eq 'none') { $notes += 'spfile-fixed-restart-pending' } }
   elseif ($i.Running -eq 'Y' -and $seen.ContainsKey($key) -and -not $lsnBad) {
     $path = 'closed'; $xdb = 'none'; if ($dxdb) { $notes += 'reverts-on-restart' }
+    if (($disp -eq 'spfile-elsewhere(ASM?)' -or $disp -eq 'unknown') -and $patch -notlike 'patched*') { $notes += 'spfile-not-checked' }
   } else {
     if ($dxdb) { $xdb = 'configured(not-confirmed)'; $path = 'open' }
     elseif ($disp -eq 'none') { $xdb = 'not-configured'; $path = 'closed' }
     else { $xdb = 'unknown'; $path = 'unknown' }
     if ($i.Running -eq 'N') { $notes += 'instance-down' }
-    if ($lsnBad) { $notes += 'lsnrctl-unreadable' }
+    if ($lsnBad) { $notes += "lsnrctl-unreadable($lsnWhy)" }
     if ($i.Running -eq 'Y' -and -not $seen.ContainsKey($key) -and $lsnTried) { $notes += 'not-in-listener' }
   }
   if ($path -eq 'closed' -and ($httpTxt -ne 'none' -or $ftpTxt)) { $path = 'open-http' }
@@ -347,19 +412,24 @@ foreach ($i in ($inst | Sort-Object SID)) {
     }
   }
   if (-not $logOk) { $use = 'UNKNOWN(log-unreadable)' }
+  elseif ($logPartial) { $use = 'UNKNOWN(log-read-incomplete)' }
   elseif ($null -eq $hi -or ($Today - $hi).TotalDays -gt $StaleDays) { $use = 'UNKNOWN(log-stale)' }
   elseif ($c1 -gt 0 -or $hb -gt 0) { $use = 'IN-USE' }
-  elseif ($c2 -gt 0 -or $ha -gt 0) { $use = 'NEW-SINCE-DISCLOSURE' }
+  elseif ($c2 -gt 0 -or $ha -gt 0) {
+    # "new" only if the log reaches far enough back before the disclosure to have shown earlier use
+    $use = $(if (($Disclosure - $lo).TotalDays -ge $MinWindowDays) { 'NEW-SINCE-DISCLOSURE' } else { 'IN-USE(history-unknown)' })
+  }
   elseif (($hi - $lo).TotalDays -lt $MinWindowDays) { $use = 'NO-USE-SHORT-LOG' }
   elseif ($httpTxt -ne 'none') { $use = 'PORT-SET-NO-RECENT-USE' }
   else { $use = 'DEFAULT-ONLY' }
+  if ($capped -and ($use -eq 'NO-USE-SHORT-LOG' -or $use -eq 'IN-USE(history-unknown)')) { $notes += 'log-capped' }
 
   if ($verdict -eq 'patched') { $state = 'PATCHED'; $action = '-' }
   elseif ($verdict -like 'XDB-path-closed*') {
     if ($notes -contains 'reverts-on-restart') { $state = 'MITIGATED-UNTIL-RESTART'; $action = 'FIX-SPFILE' } else { $state = 'MITIGATED'; $action = 'PATCH' }
   } elseif ($verdict -like 'EXPOSED*') {
     $state = 'EXPOSED'
-    $action = @{ 'DEFAULT-ONLY' = 'BLOCK-NOW'; 'NO-USE-SHORT-LOG' = 'CONFIRM-OWNER'; 'PORT-SET-NO-RECENT-USE' = 'CONFIRM-OWNER'; 'IN-USE' = 'COORDINATE'; 'NEW-SINCE-DISCLOSURE' = 'INVESTIGATE' }[$use]
+    $action = @{ 'DEFAULT-ONLY' = 'BLOCK-NOW'; 'NO-USE-SHORT-LOG' = 'CONFIRM-OWNER'; 'PORT-SET-NO-RECENT-USE' = 'CONFIRM-OWNER'; 'IN-USE(history-unknown)' = 'CONFIRM-OWNER'; 'IN-USE' = 'COORDINATE'; 'NEW-SINCE-DISCLOSURE' = 'INVESTIGATE' }[$use]
     if (-not $action) { $action = 'REVIEW' }
   } else { $state = 'REVIEW'; $action = 'REVIEW' }
 

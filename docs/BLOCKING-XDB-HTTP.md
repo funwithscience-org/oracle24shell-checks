@@ -51,7 +51,8 @@ Most databases carry the XDB service only because DBCA set it; a few actually us
 | `NO-USE-SHORT-LOG` | Nothing logged, but the log covers less than 30 days | `CONFIRM-OWNER`, then block |
 | `PORT-SET-NO-RECENT-USE` | An XDB HTTP or HTTPS port is set (often EM Express on 5500), but nothing logged using it | `CONFIRM-OWNER`, then block |
 | `IN-USE` | Connections to `<DBNAME>XDB`, or `handoff * http` entries, from before the disclosure (15 December 2026) | `COORDINATE`: restrict the listener and patch; don't just remove it |
-| `NEW-SINCE-DISCLOSURE` | XDB connections or handoffs, but only since the disclosure | `INVESTIGATE`: possibly scanning or an attack; check the source addresses |
+| `NEW-SINCE-DISCLOSURE` | XDB connections or handoffs only since the disclosure, in a log reaching at least 30 days before it | `INVESTIGATE`: possibly scanning or an attack; check the source addresses |
+| `IN-USE(history-unknown)` | XDB use since the disclosure, but the log is too recent to show whether it's new | `CONFIRM-OWNER` |
 | `UNKNOWN(...)` | Log not found or unreadable, or not written for more than 2 days | Check by hand |
 
 To check one server by hand, search the listener's text log (`lsnrctl status` names its location):
@@ -165,7 +166,7 @@ The block is in place when the listener no longer offers an XDB service and the 
 - [ ] `SHOW PARAMETER dispatchers` has no `SERVICE=...XDB` entry, in memory and in the spfile
 - [ ] The three `DBMS_XDB_CONFIG` port checks return 0
 - [ ] From an untrusted network segment, a connection to 1521 is refused, if you restricted the listener
-- [ ] The Tanium sensor's `State` column reads `MITIGATED` or `PATCHED`; `MITIGATED-UNTIL-RESTART` means the spfile still holds the XDB entry
+- [ ] The Tanium sensor's `State` column reads `MITIGATED` or `PATCHED`; `MITIGATED-UNTIL-RESTART` means the spfile still holds the XDB entry, and the note `spfile-not-checked` means the spfile (usually in ASM) couldn't be checked, so confirm it with `SHOW SPPARAMETER dispatchers`
 - [ ] The database is booked for 19.33, 23.26.4 or the December 2026 CSPU; legacy versions are on the migration list
 
 Repeat the listener check after the next restart: an spfile still holding the old value would put the path back. The sensor flags this case as `reverts-on-restart` before it happens.

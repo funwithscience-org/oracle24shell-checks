@@ -36,8 +36,9 @@ The summary sensor gives one row per database instance, 15 columns (full referen
 | `NO-USE-SHORT-LOG` | No use, but the log covers under 30 days | `CONFIRM-OWNER`, then block |
 | `PORT-SET-NO-RECENT-USE` | An XDB HTTP port is set (often EM Express) but nothing used it | `CONFIRM-OWNER`, then block |
 | `IN-USE` | XDB use from before the disclosure | `COORDINATE`: restrict the listener and patch; don't just remove it |
-| `NEW-SINCE-DISCLOSURE` | XDB use, but only since 15 December 2026 | `INVESTIGATE`: possibly scanning or an attack |
-| `UNKNOWN(...)` | Log unreadable, or stale (not written for 2+ days) | `REVIEW` |
+| `NEW-SINCE-DISCLOSURE` | XDB use only since 15 December 2026, in a log reaching 30+ days before it | `INVESTIGATE`: possibly scanning or an attack |
+| `IN-USE(history-unknown)` | XDB use since the disclosure, but the log doesn't reach back far enough to say whether it's new | `CONFIRM-OWNER` |
+| `UNKNOWN(...)` | Log unreadable, stale (not written for 2+ days) or not fully read | `REVIEW` |
 
 The detail sensor (same script, `MODE='detail'`) gives the counts behind `XDBUse`: connections before and since the disclosure, distinct sources, last connection, HTTP handoffs, and the log's time window.
 
@@ -54,9 +55,15 @@ Create two sensors from the same scripts:
 | Oracle24Shell summary | both scripts as shipped (`MODE='summary'`) | pipe, the 15 columns in [docs/COLUMNS.md](docs/COLUMNS.md) | Fleet view and tracking |
 | Oracle24Shell detail | copies with `MODE='detail'` | pipe, 12 columns | Looking into one server |
 
-- **Unix script:** `scripts/Oracle24Shell-Check.sh`. Runs as root, but never runs an Oracle program as root: `oraversion`, `sqlplus`, `orabasehome` and `lsnrctl` are run as the user that owns them, and only if that user owns the program, its directory and the home, none is world-writable, and the owner isn't root.
-- **Windows script:** `scripts/Oracle24Shell-Check.ps1`. Runs as SYSTEM (PowerShell 2.0 and later). Windows can't easily run a program as another user from a sensor, so instead it refuses to run any Oracle program whose file, folder or home gives Everyone, Users or Authenticated Users write access.
-- **Timeout:** about 120 seconds (each Oracle command is limited to 30 seconds).
+- **Unix script:** `scripts/Oracle24Shell-Check.sh`. Runs as root, but never runs an Oracle program as root: `oraversion`, `sqlplus`, `orabasehome` and `lsnrctl` are run as the user the database or listener process runs as, and only if the program, its directory and the home are each owned by that user or by root (Grid Infrastructure homes are root-owned) and none is world-writable.
+- **Windows script:** `scripts/Oracle24Shell-Check.ps1`. Runs as SYSTEM (PowerShell 2.0 and later). Windows can't easily run a program as another user from a sensor, so instead it refuses to run any Oracle program whose file, folder or home gives Everyone, Users or Authenticated Users write access, or whose permissions it can't read.
+- **Timeout:** 300 seconds is safe; see run time below.
+
+### Run time
+
+A typical database server (one listener, a few instances) takes **about 5–15 seconds**. Most of that is `lsnrctl services` and `lsnrctl status` (two calls per listener) and one version lookup per Oracle home, each usually under a second or two. The listener log adds roughly 1–2 seconds per GB on Unix and 5–10 seconds per GB on Windows when the file is in memory, more when it has to come off a slow disk; only the last 1 GB of each log is read.
+
+The worst case is bounded: each Oracle command is stopped after 30 seconds, and log reading after 120 seconds (the row then says `UNKNOWN(log-read-incomplete)`). A consolidated server with many instances or listeners scales with their number, about a second or two each. The detail sensor costs the same as the summary, so for a loop, schedule the summary and run the detail sensor only on servers you're looking into.
 
 Run it by hand on one database server first, and compare what it reports with `lsnrctl services` and the listener log.
 
@@ -71,6 +78,9 @@ At the top of each script:
 - `FIX_PATCHES`: patch numbers that fix the CVE without changing the version (the 21c CSPU, a December patch on top of 19.33 / 23.26.4, or a fix supplied for 11g/12c/18c under extended support). A home counts as patched when `$ORACLE_HOME/inventory/oneoffs/<patch>` exists.
 - `FIX_BUGS`: bug numbers that fix it. A home counts as patched when any installed patch's `inventory.xml` lists the bug, which also catches composite and superseding patches.
 - `REQUIRE_PATCH_EVIDENCE=1`: a version at or above the threshold is no longer enough on its own.
+- `TRUST_FROM`: versions that count as fixed by version alone even with `REQUIRE_PATCH_EVIDENCE=1`, for example `19.34 23.26.5` once Oracle's document says later RUs include the fix.
+
+Changing any setting adds `+s<checksum>` to the `Rev` column, so a tracking chart shows when a step came from a settings change rather than from servers.
 
 ### 11g and 12c
 
@@ -78,7 +88,9 @@ Both scripts handle 11g and 12c (and 10g): they read the release from `sqlplus -
 
 ## Testing and limits
 
-`tests/run-tests.sh` builds fake Oracle homes, fake processes, a fake listener and a fake listener log, and runs both scripts against them (68 checks). It needs Linux and root, because it checks that the Unix script really switches to the owner (`nobody` in the test) and never runs a planted program. It covers a domain-qualified XDB service, `db_pmon`, stale and mismatched oratab entries, XDB HTTP and FTP endpoints, an unreadable second listener, root-owned and world-writable homes, a containerised instance, stale, short and XML-only listener logs, use before and since the disclosure, both log timestamp formats, spfile changes pending restart, `FIX_PATCHES`, `FIX_BUGS`, `REQUIRE_PATCH_EVIDENCE`, the detail mode, stable output between runs, and no Oracle. With PowerShell 7 installed it also checks that the Windows script gives the same rows, refuses a Users-writable home, and uses no PowerShell 3.0+ features.
+`tests/run-tests.sh` builds fake Oracle homes, fake processes, a fake listener and fake listener logs, and runs both scripts against them (94 checks). It needs Linux and root, because it checks that the Unix script really switches to the owner (`nobody` in the test) and never runs a planted program. It passes under `dash` and `bash`, and with both `mawk` and `gawk` (`O24_SH=bash` picks the shell).
+
+It covers a domain-qualified XDB service, `db_pmon`, stale and mismatched oratab entries, a Grid-style root-owned listener home, hand-written pfiles (no prefix, spaces round `=`, upper case, commented lines), `dispatchers=''`, an spfile in ASM, XDB HTTP and FTP endpoints, an unreadable second listener, root-owned and world-writable homes, a forged unregistered "instance", stale, short, capped, XML-only and FIFO or symlinked listener logs, a 100 MB two-month log, use before and since the disclosure with and without enough history, both log timestamp formats, spfile changes pending restart, `FIX_PATCHES`, `FIX_BUGS`, `REQUIRE_PATCH_EVIDENCE`, `TRUST_FROM`, the settings marker, the detail mode, stable output between runs, and no Oracle. Two checks use live processes on the real kernel: a binary replaced while running, and a process in its own mount namespace running a different binary at the same path. With PowerShell 7 installed it also checks that the Windows script parses, gives the same rows as the Unix script, refuses a Users-writable home or one whose permissions can't be read, and uses no PowerShell 3.0+ features.
 
 The mocks can't confirm real Oracle behaviour. In particular, the listener-log patterns (`SERVICE_NAME=<DBNAME>XDB)` and `handoff * http`) follow how these connections are normally logged. Linux is the main Unix target; AIX and Solaris are best effort (no `/proc/<pid>/exe`, so homes come from oratab, and no `timeout` command). Version thresholds come from public reporting of Oracle's December 2026 CSPU, so confirm them against Oracle's advisory.
 
