@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Oracle24Shell checks</title>
+<style>
+:root{color-scheme:light dark;--bg:#ffffff;--ink:#0b0d14;--mute:#4a5068;--cob:#1240e0;--zone:#eef2ff;--line:#d5dcf5}
+@media (prefers-color-scheme:dark){:root{--bg:#0a0d18;--ink:#e8ebf5;--mute:#a3aac2;--zone:#111832;--line:#26305a}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.band{padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1000px;margin:0 auto}
+header{background:var(--cob);color:#fff;padding-block:32px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.1;letter-spacing:-.02em;margin:0 0 10px}
+header p{margin:0;max-width:68ch;color:#dfe6ff}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:6px;font-weight:600;text-decoration:none}
+.btn.main{background:#fff;color:var(--cob)}
+.btn.alt{border:1px solid rgba(255,255,255,.6);color:#fff}
+main{padding-block:24px 48px}
+h2{font-size:20px;margin:32px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--cob)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:14px;color:var(--mute);font-weight:600}
+code,.file{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.9em}
+td a.file{color:var(--cob);font-weight:600;overflow-wrap:anywhere}
+@media (prefers-color-scheme:dark){td a.file{color:#8fa8ff}}
+.note{background:var(--zone);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin-top:16px}
+.note p{margin:0 0 8px}.note p:last-child{margin:0}
+p.small{color:var(--mute);font-size:14px}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>Oracle24Shell checks</h1>
+<p>A read-only Tanium sensor for Linux/Unix and Windows that finds Oracle databases exposed to Oracle24Shell (CVE-2026-127507): version and patch status, whether the vulnerable XDB service is registered, and whether anything actually uses it, so you know which databases you can lock down now and which need their owner first. It changes nothing and doesn't log in to any database.</p>
+<div class="cta">
+<a class="btn main" href="https://github.com/funwithscience-org/oracle24shell-checks/archive/refs/heads/main.zip">Download everything (zip)</a>
+<a class="btn alt" href="https://github.com/funwithscience-org/oracle24shell-checks">View on GitHub</a>
+</div>
+</div></header>
+<main class="band"><div class="wrap">
+<h2>Files</h2>
+<div class="scroll"><table>
+<thead><tr><th>File</th><th>Use it for</th></tr></thead>
+<tbody>
+<tr><td><a class="file" href="scripts/Oracle24Shell-Check.sh" download>Oracle24Shell-Check.sh</a></td><td>Tanium sensor, Unix script (Linux; AIX and Solaris best effort). Runs as root.</td></tr>
+<tr><td><a class="file" href="scripts/Oracle24Shell-Check.ps1" download>Oracle24Shell-Check.ps1</a></td><td>Tanium sensor, Windows script. Runs as SYSTEM, PowerShell 2.0 and later.</td></tr>
+<tr><td><a class="file" href="https://github.com/funwithscience-org/oracle24shell-checks/blob/main/docs/BLOCKING-XDB-HTTP.md">Blocking the XDB HTTP path</a></td><td>How-to: close the attack path where you can't patch yet, what breaks, how to roll back and verify.</td></tr>
+<tr><td><a class="file" href="https://github.com/funwithscience-org/oracle24shell-checks/blob/main/docs/COLUMNS.md">Column reference</a></td><td>Every column, verdict and action the sensor reports.</td></tr>
+</tbody></table></div>
+
+<h2>What the sensor tells you</h2>
+<div class="scroll"><table>
+<thead><tr><th>XDBUse</th><th>Means</th><th>Action</th></tr></thead>
+<tbody>
+<tr><td><code>DEFAULT-ONLY</code></td><td>The XDB service is there only because DBCA set it; no use logged</td><td><code>BLOCK-NOW</code>: remove the XDB dispatcher entry</td></tr>
+<tr><td><code>PORT-SET-NO-RECENT-USE</code></td><td>An XDB HTTP port is set (often EM Express) but nothing used it</td><td><code>CONFIRM-OWNER</code>, then block</td></tr>
+<tr><td><code>IN-USE</code></td><td>Something connects to the XDB service or its HTTP ports</td><td><code>COORDINATE</code>: restrict the listener and patch</td></tr>
+</tbody></table></div>
+
+<div class="note">
+<p><strong>The XDB HTTP port doesn't need to be on.</strong> The attack goes through the normal listener on 1521 to the <code>&lt;DBNAME&gt;XDB</code> service, which DBCA registers by default.</p>
+<p><strong>Fixed in</strong> 19.33, 23.26.4, and the December 2026 CSPU for 21c. 11g, 12c and 18c get no fix: block the path and restrict the listener.</p>
+<p><strong>Before running estate-wide,</strong> run the sensor by hand on one database server and compare it with <code>lsnrctl services</code> and the listener log. The scripts pass a mock-server test suite, but a mock can't confirm real Oracle behaviour.</p>
+</div>
+<p class="small">Version thresholds come from public reporting of Oracle's December 2026 CSPU (15 December 2026); confirm against Oracle's advisory. MIT licence, provided as is with no warranty. Not affiliated with Oracle or Tanium.</p>
+</div></main>
+</body>
+</html>
