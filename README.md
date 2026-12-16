@@ -1,6 +1,6 @@
 # Oracle24Shell checks
 
-A read-only Tanium sensor, with Linux/Unix and Windows scripts, that finds Oracle databases exposed to **Oracle24Shell** (CVE-2026-127507). It also tells apart databases that carry the vulnerable XDB service only by default from ones that actually use it, and a how-to shows how to close the path where you can't patch yet.
+A read-only Tanium sensor, with Linux/Unix and Windows scripts, that finds Oracle databases exposed to **Oracle24Shell** (CVE-2026-127507). It tells apart databases that carry the vulnerable XDB service only by default from ones that actually use it, and its output is stable between runs, so a scheduled question shows the estate moving from exposed to mitigated to patched. A how-to shows how to close the path where you can't patch yet.
 
 **The scripts change nothing and don't log in to any database.**
 
@@ -13,54 +13,74 @@ A read-only Tanium sensor, with Linux/Unix and Windows scripts, that finds Oracl
 | Attack path | A connection to the normal listener (TCP 1521) asking for the `<DBNAME>XDB` service with an HTTP presentation, followed by a malformed HTTP `Authorization` header |
 | Precondition | The XDB service is registered with the listener. Databases created with DBCA set this by default through `DISPATCHERS='(PROTOCOL=TCP) (SERVICE=<DBNAME>XDB)'`. The XDB HTTP port (8080) does **not** need to be on. |
 | Affected | 19.3–19.32, 21.3–21.24, 23.4–23.26.3 (Oracle's supported releases). 11g, 12c and 18c aren't listed only because they're out of support; the flaw dates from 2002. |
-| Fixed | 19.33 or later; 23.26.4 or later; 21c through the December 2026 CSPU (MOS CPU465). Released 15 December 2026. |
+| Fixed | 19.33 or later; 23.26.4 or later; 21c through the December 2026 CSPU (MOS CPU465). Released 15 December 2026. See the caution below. |
 | Exploited? | Not known to be exploited as of 16 December 2026, and not in CISA's KEV catalog. Third-party exploit scripts were reported that day, unverified. |
 
 Sources: [Xint (the researchers)](https://www.oracle24shell.com/), [Tenable FAQ](https://securityboulevard.com/2026/12/oracle24shell-cve-2026-127507-frequently-asked-questions-about-remote-code-execution-vulnerability-in-oracle-database/), [DBAInsight](https://dbainsight.com/2026/12/oracle24shell-oracle-database-vulnerability/), [SOCRadar](https://socradar.io/blog/oracle24shell-cve-2026-127507/).
 
+**Caution on the fixed versions.** 19.33 was the October 2026 Release Update, and another December advisory (CVE-2026-127506) still lists 19.33 and 23.26.4 as affected, so it isn't certain the version number alone shows the fix. Until Oracle's own advisory confirms it, treat a version-only "patched" as provisional. When MOS CPU465 gives a patch or bug number, put it in `FIX_PATCHES` or `FIX_BUGS` and set `REQUIRE_PATCH_EVIDENCE=1` (below).
+
 ## What the sensor reports
 
-One row per database instance, 14 columns (full reference in [docs/COLUMNS.md](docs/COLUMNS.md)):
+The summary sensor gives one row per database instance, 15 columns (full reference in [docs/COLUMNS.md](docs/COLUMNS.md)):
 
-- **Version and PatchStatus**, from `oraversion -compositeVersion`: `patched`, `UNPATCHED`, `CHECK-CSPU` (21c) or `NO-FIX` (11g/12c/18c).
-- **XDBService**, the listener's XDB service for that instance, read with `lsnrctl services`. If no listener can be read, it falls back to the `DISPATCHERS` setting in the spfile.
-- **Verdict**: `EXPOSED`, `EXPOSED-NO-FIX`, `EXPOSED?-CHECK-CSPU`, `XDB-path-closed(...)`, `patched` or `REVIEW(...)`.
+- **Version and PatchStatus**: `patched(...)`, `UNPATCHED`, `CHECK-CSPU` (21c), `NO-FIX` (11g/12c/18c) or `UNCONFIRMED(version-only)`.
+- **XDBService**, the listener's XDB service for that instance (including the `<DBNAME>XDB.<db_domain>` form), read with `lsnrctl services` from every running listener. If a listener can't be read, it falls back to the `DISPATCHERS` setting in the spfile rather than calling the path closed.
+- **Verdict**: `EXPOSED`, `EXPOSED-NO-FIX`, `EXPOSED?-CHECK-CSPU`, `EXPOSED?-UNCONFIRMED`, `XDB-path-closed(...)`, `patched` or `REVIEW(...)`. An XDB HTTP or FTP endpoint on the server counts as exposure even when the instance has no XDB service.
+- **State**: `EXPOSED`, `MITIGATED`, `MITIGATED-UNTIL-RESTART` (fixed in memory, still in the spfile), `PATCHED` or `REVIEW`. This is the column to track.
 - **XDBUse and Action**, from the listener log:
 
 | XDBUse | Means | Action |
 |---|---|---|
-| `DEFAULT-ONLY` | No XDB ports set and no XDB use logged | `BLOCK-NOW`: remove the XDB dispatcher entry |
-| `PORT-SET-NO-RECENT-USE` | A port is set (often EM Express) but nothing used it | `CONFIRM-OWNER`, then block |
-| `IN-USE` | Connections to the XDB service, or HTTP handoffs | `COORDINATE`: restrict the listener and patch; don't just remove it |
+| `DEFAULT-ONLY` | No XDB use in a log covering 30+ days | `BLOCK-NOW`: remove the XDB dispatcher entry |
+| `NO-USE-SHORT-LOG` | No use, but the log covers under 30 days | `CONFIRM-OWNER`, then block |
+| `PORT-SET-NO-RECENT-USE` | An XDB HTTP port is set (often EM Express) but nothing used it | `CONFIRM-OWNER`, then block |
+| `IN-USE` | XDB use from before the disclosure | `COORDINATE`: restrict the listener and patch; don't just remove it |
+| `NEW-SINCE-DISCLOSURE` | XDB use, but only since 15 December 2026 | `INVESTIGATE`: possibly scanning or an attack |
+| `UNKNOWN(...)` | Log unreadable, or stale (not written for 2+ days) | `REVIEW` |
 
-A clean log covers only its retention window, so ask the owner before blocking. An attack attempt also logs as XDB use, so XDB traffic on a database nobody uses XDB on is worth a look.
+The detail sensor (same script, `MODE='detail'`) gives the counts behind `XDBUse`: connections before and since the disclosure, distinct sources, last connection, HTTP handoffs, and the log's time window.
 
 ## Closing the path without patching
 
 [docs/BLOCKING-XDB-HTTP.md](docs/BLOCKING-XDB-HTTP.md) walks through it: how to check a database, how to remove the XDB service from `DISPATCHERS` (with RAC, multitenant and Data Guard notes), how to close the dedicated XDB ports, how to restrict who can reach the listener, what stops working, how to roll back, and how to verify. Patching remains the fix; the block is a stopgap.
 
-## Setting up the sensor in Tanium
+## Setting up the sensors in Tanium
 
-Create one sensor with:
+Create two sensors from the same scripts:
 
-- **Unix script:** `scripts/Oracle24Shell-Check.sh` (runs as root; `lsnrctl` and `oraversion` are run as the Oracle owner)
-- **Windows script:** `scripts/Oracle24Shell-Check.ps1` (runs as SYSTEM; PowerShell 2.0 and later)
-- **Delimiter:** `|`, with the 14 columns in the order in [docs/COLUMNS.md](docs/COLUMNS.md)
-- **Timeout:** about 120 seconds (each Oracle command is limited to 30 seconds)
+| Sensor | Scripts | Delimiter / columns | Use |
+|---|---|---|---|
+| Oracle24Shell summary | both scripts as shipped (`MODE='summary'`) | pipe, the 15 columns in [docs/COLUMNS.md](docs/COLUMNS.md) | Fleet view and tracking |
+| Oracle24Shell detail | copies with `MODE='detail'` | pipe, 12 columns | Looking into one server |
 
-If a fix arrives as a patch that doesn't change the version number (the 21c CSPU, or a fix Oracle supplies for 11g, 12c or 18c under extended or market-driven support), put its patch number in `FIX_PATCHES` near the top of each script. A home then counts as patched when OPatch has recorded that patch under `$ORACLE_HOME/inventory/oneoffs/<number>`.
-
-### 11g and 12c
-
-Both scripts handle 11g and 12c (and 10g): they read the release from `sqlplus -V`, since `oraversion` only exists from 18c, and set `LD_LIBRARY_PATH` for older homes. The listener checks and logs work the same way. These releases read `NO-FIX` unless a patch listed in `FIX_PATCHES` is applied, so for them blocking the XDB path and restricting the listener are the main defences. On 11g, XML DB is an optional component: a database without it has no XDB service and reads `XDB-path-closed(NO-FIX)`.
+- **Unix script:** `scripts/Oracle24Shell-Check.sh`. Runs as root, but never runs an Oracle program as root: `oraversion`, `sqlplus`, `orabasehome` and `lsnrctl` are run as the user that owns them, and only if that user owns the program, its directory and the home, none is world-writable, and the owner isn't root.
+- **Windows script:** `scripts/Oracle24Shell-Check.ps1`. Runs as SYSTEM (PowerShell 2.0 and later). Windows can't easily run a program as another user from a sensor, so instead it refuses to run any Oracle program whose file, folder or home gives Everyone, Users or Authenticated Users write access.
+- **Timeout:** about 120 seconds (each Oracle command is limited to 30 seconds).
 
 Run it by hand on one database server first, and compare what it reports with `lsnrctl services` and the listener log.
 
+### Tracking the estate over time
+
+The summary rows are built to be compared run to run: no host column (Tanium adds it), no counts or timestamps, and values that change only when the server does. Schedule the summary question (for example hourly) and group by `State`, or by `State` and `Action`, to watch databases move from `EXPOSED` to `MITIGATED` to `PATCHED`. A database that drops back from `MITIGATED` to `EXPOSED` after a restart is the `MITIGATED-UNTIL-RESTART` case you were warned about. A jump in `NEW-SINCE-DISCLOSURE` is worth a look with the detail sensor. If the script itself changes, the `Rev` column changes, so you can tell a script update from a server change.
+
+### Patch settings
+
+At the top of each script:
+
+- `FIX_PATCHES`: patch numbers that fix the CVE without changing the version (the 21c CSPU, a December patch on top of 19.33 / 23.26.4, or a fix supplied for 11g/12c/18c under extended support). A home counts as patched when `$ORACLE_HOME/inventory/oneoffs/<patch>` exists.
+- `FIX_BUGS`: bug numbers that fix it. A home counts as patched when any installed patch's `inventory.xml` lists the bug, which also catches composite and superseding patches.
+- `REQUIRE_PATCH_EVIDENCE=1`: a version at or above the threshold is no longer enough on its own.
+
+### 11g and 12c
+
+Both scripts handle 11g and 12c (and 10g): they read the release from `sqlplus -V`, since `oraversion` only exists from 18c, and set `LD_LIBRARY_PATH` for older homes. The listener checks and logs work the same way. These releases read `NO-FIX` unless a listed patch is installed, so for them blocking the XDB path and restricting the listener are the main defences. On 11g, XML DB is an optional component: a database without it has no XDB service and reads `XDB-path-closed(NO-FIX)`.
+
 ## Testing and limits
 
-`tests/run-tests.sh` builds fake Oracle homes, a fake listener and a fake listener log, and runs both scripts against them. It covers patched, unpatched, 21c, 12c (version from `sqlplus`, which needs `LD_LIBRARY_PATH`) and stopped instances, `FIX_PATCHES`, an XDB FTP port, a database using XDB, no listener, and no Oracle. It also checks that the Windows script gives identical results and uses no PowerShell 3.0+ features. It runs on Linux or macOS (with PowerShell 7 for the Windows half).
+`tests/run-tests.sh` builds fake Oracle homes, fake processes, a fake listener and a fake listener log, and runs both scripts against them (67 checks). It needs Linux and root, because it checks that the Unix script really switches to the owner (`nobody` in the test) and never runs a planted program. It covers a domain-qualified XDB service, `db_pmon`, stale and mismatched oratab entries, XDB HTTP and FTP endpoints, an unreadable second listener, root-owned and world-writable homes, a containerised instance, stale, short and XML-only listener logs, use before and since the disclosure, both log timestamp formats, spfile changes pending restart, `FIX_PATCHES`, `FIX_BUGS`, `REQUIRE_PATCH_EVIDENCE`, the detail mode, stable output between runs, and no Oracle. With PowerShell 7 installed it also checks that the Windows script gives the same rows, refuses a Users-writable home, and uses no PowerShell 3.0+ features.
 
-The mocks can't confirm real Oracle behaviour. In particular, the listener-log patterns (`SERVICE_NAME=<DBNAME>XDB)` and `handoff * http`) follow how these connections are normally logged. Linux is the main Unix target; AIX and Solaris are best effort (they lack `/proc/<pid>/environ` and `su -s`). Version thresholds come from public reporting of Oracle's December 2026 CSPU, so confirm them against Oracle's advisory.
+The mocks can't confirm real Oracle behaviour. In particular, the listener-log patterns (`SERVICE_NAME=<DBNAME>XDB)` and `handoff * http`) follow how these connections are normally logged. Linux is the main Unix target; AIX and Solaris are best effort (no `/proc/<pid>/exe`, so homes come from oratab, and no `timeout` command). Version thresholds come from public reporting of Oracle's December 2026 CSPU, so confirm them against Oracle's advisory.
 
 ## Licence
 

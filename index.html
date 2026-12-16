@@ -6,8 +6,8 @@
 <meta name="robots" content="noindex, nofollow">
 <title>Oracle24Shell checks</title>
 <style>
-:root{color-scheme:light dark;--bg:#ffffff;--ink:#0b0d14;--mute:#4a5068;--cob:#1240e0;--zone:#eef2ff;--line:#d5dcf5}
-@media (prefers-color-scheme:dark){:root{--bg:#0a0d18;--ink:#e8ebf5;--mute:#a3aac2;--zone:#111832;--line:#26305a}}
+:root{color-scheme:light dark;--bg:#ffffff;--ink:#0b0d14;--mute:#4a5068;--cob:#1240e0;--zone:#eef2ff;--line:#d5dcf5;--code:#f4f6fc}
+@media (prefers-color-scheme:dark){:root{--bg:#0a0d18;--ink:#e8ebf5;--mute:#a3aac2;--zone:#111832;--line:#26305a;--code:#0f1428}}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 .band{padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
@@ -20,14 +20,20 @@ header p{margin:0;max-width:68ch;color:#dfe6ff}
 .btn.main{background:#fff;color:var(--cob)}
 .btn.alt{border:1px solid rgba(255,255,255,.6);color:#fff}
 main{padding-block:24px 48px}
-h2{font-size:20px;margin:32px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--cob)}
+h2{font-size:20px;margin:36px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--cob)}
+h3{font-size:17px;margin:24px 0 8px}
+main p,main li{max-width:75ch}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:15px}
 th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-size:14px;color:var(--mute);font-weight:600}
-code,.file{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.9em}
-td a.file{color:var(--cob);font-weight:600;overflow-wrap:anywhere}
-@media (prefers-color-scheme:dark){td a.file{color:#8fa8ff}}
+code,.file,pre{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.9em}
+pre{background:var(--code);border:1px solid var(--line);border-radius:6px;padding:10px 12px;overflow-x:auto;margin:8px 0 4px;max-width:75ch}
+td a.file,main a{color:var(--cob)}
+td a.file{font-weight:600;overflow-wrap:anywhere}
+@media (prefers-color-scheme:dark){td a.file,main a{color:#8fa8ff}}
+ol.steps{padding-left:22px}
+ol.steps>li{margin-bottom:14px}
 .note{background:var(--zone);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin-top:16px}
 .note p{margin:0 0 8px}.note p:last-child{margin:0}
 p.small{color:var(--mute);font-size:14px}
@@ -36,39 +42,89 @@ p.small{color:var(--mute);font-size:14px}
 <body>
 <header class="band"><div class="wrap">
 <h1>Oracle24Shell checks</h1>
-<p>A read-only Tanium sensor for Linux/Unix and Windows that finds Oracle databases exposed to Oracle24Shell (CVE-2026-127507): version and patch status, whether the vulnerable XDB service is registered, and whether anything actually uses it, so you know which databases you can lock down now and which need their owner first. It changes nothing and doesn't log in to any database.</p>
+<p>A read-only Tanium sensor for Linux/Unix and Windows that finds Oracle databases exposed to Oracle24Shell (CVE-2026-127507): version and patch status, whether the vulnerable XDB service is registered, and whether anything actually uses it, so you know which databases you can lock down now and which need their owner first. Its output is stable between runs, so a scheduled question tracks the estate as it gets patched or mitigated. It changes nothing and doesn't log in to any database.</p>
 <div class="cta">
 <a class="btn main" href="https://github.com/funwithscience-org/oracle24shell-checks/archive/refs/heads/main.zip">Download everything (zip)</a>
 <a class="btn alt" href="https://github.com/funwithscience-org/oracle24shell-checks">View on GitHub</a>
 </div>
 </div></header>
 <main class="band"><div class="wrap">
+
+<h2>What Oracle24Shell is</h2>
+<p>Oracle24Shell (CVE-2026-127507, CVSS 9.8) is a flaw in Oracle XML DB (XDB), the part of the database that can speak HTTP, WebDAV and FTP. Someone who can reach the database listener can run code on the server without logging in.</p>
+<p>The surprise is how it's reached. You don't need the old XDB web port (8080) switched on. The attacker connects to the ordinary listener on port 1521, the same one applications use, asks for the database's <code>&lt;DBNAME&gt;XDB</code> service, and talks HTTP to it. Databases created with Oracle's DBCA tool register that service by default, so most databases have it whether or not anyone uses it.</p>
+<div class="scroll"><table>
+<tbody>
+<tr><th scope="row">Affected</th><td>19.3–19.32, 21.3–21.24, 23.4–23.26.3. 11g, 12c and 18c are out of support and get no fix.</td></tr>
+<tr><th scope="row">Fixed</th><td>19.33 or later, 23.26.4 or later, and the December 2026 CSPU for 21c (released 15 December 2026). The version-number thresholds come from public reporting: confirm them against Oracle's advisory (MOS CPU465). The sensor can be told to require the fix patch itself rather than trust the version.</td></tr>
+<tr><th scope="row">Exploited?</th><td>Not known to be exploited as of 16 December 2026, and not in CISA's KEV catalog. Unverified third-party exploit scripts were reported that day.</td></tr>
+<tr><th scope="row">Sources</th><td><a href="https://www.oracle24shell.com/">Xint (the researchers)</a>, <a href="https://securityboulevard.com/2026/12/oracle24shell-cve-2026-127507-frequently-asked-questions-about-remote-code-execution-vulnerability-in-oracle-database/">Tenable FAQ</a>, <a href="https://dbainsight.com/2026/12/oracle24shell-oracle-database-vulnerability/">DBAInsight</a>, <a href="https://socradar.io/blog/oracle24shell-cve-2026-127507/">SOCRadar</a></td></tr>
+</tbody></table></div>
+
 <h2>Files</h2>
 <div class="scroll"><table>
 <thead><tr><th>File</th><th>Use it for</th></tr></thead>
 <tbody>
-<tr><td><a class="file" href="scripts/Oracle24Shell-Check.sh" download>Oracle24Shell-Check.sh</a></td><td>Tanium sensor, Unix script (Linux; AIX and Solaris best effort). Runs as root.</td></tr>
+<tr><td><a class="file" href="scripts/Oracle24Shell-Check.sh" download>Oracle24Shell-Check.sh</a></td><td>Tanium sensor, Unix script (Linux; AIX and Solaris best effort). Runs as root, but runs Oracle's own programs only as their owner.</td></tr>
 <tr><td><a class="file" href="scripts/Oracle24Shell-Check.ps1" download>Oracle24Shell-Check.ps1</a></td><td>Tanium sensor, Windows script. Runs as SYSTEM, PowerShell 2.0 and later.</td></tr>
-<tr><td><a class="file" href="https://github.com/funwithscience-org/oracle24shell-checks/blob/main/docs/BLOCKING-XDB-HTTP.md">Blocking the XDB HTTP path</a></td><td>How-to: close the attack path where you can't patch yet, what breaks, how to roll back and verify.</td></tr>
-<tr><td><a class="file" href="https://github.com/funwithscience-org/oracle24shell-checks/blob/main/docs/COLUMNS.md">Column reference</a></td><td>Every column, verdict and action the sensor reports.</td></tr>
+<tr><td><a class="file" href="https://github.com/funwithscience-org/oracle24shell-checks/blob/main/docs/BLOCKING-XDB-HTTP.md">Blocking the XDB HTTP path</a></td><td>The full how-to behind the summary below: checks, RAC, multitenant and Data Guard notes, rollback and verification.</td></tr>
+<tr><td><a class="file" href="https://github.com/funwithscience-org/oracle24shell-checks/blob/main/docs/COLUMNS.md">Column reference</a></td><td>Every column, verdict, state, action and setting.</td></tr>
 </tbody></table></div>
 
 <h2>What the sensor tells you</h2>
+<p>One row per database instance. The <code>State</code> column is the one to track: <code>EXPOSED</code>, <code>MITIGATED</code> (path closed, still to patch), <code>MITIGATED-UNTIL-RESTART</code> (closed in memory, but the spfile will reopen it), <code>PATCHED</code> or <code>REVIEW</code>. For exposed databases, the listener log decides the next step:</p>
 <div class="scroll"><table>
 <thead><tr><th>XDBUse</th><th>Means</th><th>Action</th></tr></thead>
 <tbody>
-<tr><td><code>DEFAULT-ONLY</code></td><td>The XDB service is there only because DBCA set it; no use logged</td><td><code>BLOCK-NOW</code>: remove the XDB dispatcher entry</td></tr>
+<tr><td><code>DEFAULT-ONLY</code></td><td>The XDB service is there only because DBCA set it; no use in 30+ days of log</td><td><code>BLOCK-NOW</code>: remove the XDB dispatcher entry</td></tr>
+<tr><td><code>NO-USE-SHORT-LOG</code></td><td>No use logged, but the log covers less than 30 days</td><td><code>CONFIRM-OWNER</code>, then block</td></tr>
 <tr><td><code>PORT-SET-NO-RECENT-USE</code></td><td>An XDB HTTP port is set (often EM Express) but nothing used it</td><td><code>CONFIRM-OWNER</code>, then block</td></tr>
-<tr><td><code>IN-USE</code></td><td>Something connects to the XDB service or its HTTP ports</td><td><code>COORDINATE</code>: restrict the listener and patch</td></tr>
+<tr><td><code>IN-USE</code></td><td>Something used the XDB service or its HTTP ports before the disclosure</td><td><code>COORDINATE</code>: restrict the listener and patch</td></tr>
+<tr><td><code>NEW-SINCE-DISCLOSURE</code></td><td>XDB use, but only since 15 December 2026</td><td><code>INVESTIGATE</code>: could be scanning or an attack</td></tr>
 </tbody></table></div>
+<p>A second sensor (the same script with <code>MODE='detail'</code>) shows the counts behind this: connections before and since the disclosure, how many sources, and the last one seen.</p>
+
+<h2>Temporary mitigation, in short</h2>
+<p>Patching is the fix. Until you can patch, or on 11g, 12c and 18c where there's no patch, you can close the demonstrated attack path by taking the XDB service off the listener and limiting who can reach the listener. This is a summary; the <a href="https://github.com/funwithscience-org/oracle24shell-checks/blob/main/docs/BLOCKING-XDB-HTTP.md">full how-to</a> has the RAC, multitenant and Data Guard details. Do it in a test database first, with the DBA who owns the system, in a change window.</p>
+
+<h3>1. Check whether the database exposes the path</h3>
+<p>As the Oracle software owner, look for a service ending in <code>XDB</code>, and check the dispatcher setting as SYSDBA:</p>
+<pre>lsnrctl services
+SHOW PARAMETER dispatchers</pre>
+<p>A <code>DISPATCHERS</code> value containing <code>SERVICE=&lt;something&gt;XDB</code> registers the path. Then check the listener log to see whether anything uses it (the sensor's <code>XDBUse</code> column does this for you). XDB traffic on a database nobody uses XDB on is worth investigating.</p>
+
+<h3>2. Remove the XDB entry from DISPATCHERS</h3>
+<ol class="steps">
+<li>Record the current setting for rollback: <code>SHOW PARAMETER dispatchers</code> and <code>CREATE PFILE='/tmp/init_before_xdb_block.ora' FROM SPFILE;</code></li>
+<li>If <code>DISPATCHERS</code> holds other entries (shared server for an application), keep them and remove only the one with <code>SERVICE=...XDB</code>.</li>
+<li>Where the XDB entry is the only one:
+<pre>ALTER SYSTEM SET dispatchers='' SCOPE=BOTH SID='*';
+ALTER SYSTEM REGISTER;</pre></li>
+<li>If <code>v$dispatcher</code> still shows the old dispatcher, stop it with <code>ALTER SYSTEM SHUTDOWN IMMEDIATE 'D000'</code>. Make sure the spfile holds the new value too, or the next restart reopens the path.</li>
+</ol>
+<p>In a CDB, do it from the root. On RAC, <code>SID='*'</code> covers every instance. Make the same change on Data Guard standbys.</p>
+
+<h3>3. Close the separate XDB ports</h3>
+<p>Setting the XDB HTTP, HTTPS and FTP ports to 0 closes their own endpoints (such as EM Express on 5500). On its own it does <em>not</em> close the 1521 path, so do it as well as step 2, not instead.</p>
+<pre>EXEC DBMS_XDB_CONFIG.SETHTTPPORT(0);
+EXEC DBMS_XDB_CONFIG.SETHTTPSPORT(0);
+EXEC DBMS_XDB_CONFIG.SETFTPPORT(0);</pre>
+
+<h3>4. Restrict who can reach the listener</h3>
+<p>Allow port 1521 only from the hosts that need it (application servers, DBA jump hosts, monitoring, backup, Data Guard and RAC peers), with a firewall or Oracle's valid node checking in <code>sqlnet.ora</code>. This protects against anything reachable through the listener, so keep it even after patching; for 11g, 12c and 18c it's the main defence. A web application firewall doesn't help, because this traffic goes to the database listener, not a web server.</p>
+
+<h3>What stops working</h3>
+<p>Only features that reach the database over HTTP, WebDAV or FTP: EM Express, APEX through the embedded PL/SQL gateway (APEX through ORDS is fine), WebDAV/FTP access to the XML DB repository, and native database web services. XML in SQL and PL/SQL keeps working, and so do shared-server applications if their entries are kept. To roll back, put back the recorded <code>DISPATCHERS</code> value and ports and run <code>ALTER SYSTEM REGISTER</code>.</p>
+
+<h3>Verify</h3>
+<p>The block is in place when <code>lsnrctl services</code> shows no service ending in <code>XDB</code>, <code>lsnrctl status</code> shows no <code>Presentation=HTTP</code> endpoint, and <code>DISPATCHERS</code> has no XDB entry in memory or in the spfile. The sensor then reports <code>State</code> as <code>MITIGATED</code>. Check again after the next restart.</p>
 
 <div class="note">
-<p><strong>The XDB HTTP port doesn't need to be on.</strong> The attack goes through the normal listener on 1521 to the <code>&lt;DBNAME&gt;XDB</code> service, which DBCA registers by default.</p>
-<p><strong>Fixed in</strong> 19.33, 23.26.4, and the December 2026 CSPU for 21c. 11g, 12c and 18c get no fix: block the path and restrict the listener.</p>
-<p><strong>Before running estate-wide,</strong> run the sensor by hand on one database server and compare it with <code>lsnrctl services</code> and the listener log. The scripts pass a mock-server test suite, but a mock can't confirm real Oracle behaviour.</p>
+<p><strong>Before running the sensor estate-wide,</strong> run it by hand on one database server and compare it with <code>lsnrctl services</code> and the listener log. The scripts pass a mock-server test suite, but a mock can't confirm real Oracle behaviour.</p>
+<p><strong>The mitigation is a stopgap.</strong> It closes the route the researchers demonstrated; it hasn't been proven to cover every route into the vulnerable code. Patch as soon as you can.</p>
 </div>
 <p class="small">Source code, tests and issue tracker: <a href="https://github.com/funwithscience-org/oracle24shell-checks">github.com/funwithscience-org/oracle24shell-checks</a></p>
-<p class="small">Version thresholds come from public reporting of Oracle's December 2026 CSPU (15 December 2026); confirm against Oracle's advisory. MIT licence, provided as is with no warranty. Not affiliated with Oracle or Tanium.</p>
+<p class="small">As of 16 December 2026. Version thresholds come from public reporting of Oracle's December 2026 CSPU; confirm against Oracle's advisory. MIT licence, provided as is with no warranty. Not affiliated with Oracle or Tanium.</p>
 </div></main>
 </body>
 </html>
