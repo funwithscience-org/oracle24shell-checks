@@ -19,7 +19,7 @@
 # Tested on Linux; AIX and Solaris are best effort (no /proc/<pid>/exe, so homes come from oratab, and no 'timeout').
 
 # ---------------- settings ----------------
-REV='o24-4'                 # logic revision, reported in the Rev column (a +s<number> suffix = settings changed)
+REV='o24-5'                 # logic revision, reported in the Rev column (a +s<number> suffix = settings changed)
 MODE='summary'              # 'detail' for the second (listener-log detail) sensor
 # Patch numbers or bug numbers that fix CVE-2026-127507 without changing the version: the 21c CSPU, a December
 # patch on top of 19.33 / 23.26.4, or a fix supplied for 11g/12c/18c under extended support. Space-separated.
@@ -35,6 +35,7 @@ REQUIRE_PATCH_EVIDENCE=0
 TRUST_FROM=''
 DISCLOSURE='2026-12-15'     # XDB use first seen after this date may be scanning or attack traffic
 LOG_MAX_BYTES=1073741824    # read at most the last 1 GB of each listener log (only XDB/handoff lines are parsed)
+LOG_TIME_LIMIT=60           # seconds for reading all listener logs together; past this the row says log-read-incomplete
 STALE_DAYS=2                # newest log entry older than this = log not being written
 MIN_WINDOW_DAYS=30          # a log covering less than this can miss monthly jobs
 TESTING=0                   # tests/run-tests.sh sets this to 1 in its own copy; never set it here
@@ -43,16 +44,18 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 umask 077
 ME=$(id -un 2>/dev/null)
+CALL_DEADLINE=''
 PROC=/proc; ORATABS='/etc/oratab /var/opt/oracle/oratab'; TODAY=$(date +%Y-%m-%d)
 if [ "$TESTING" = 1 ]; then
   PROC=${O24_TEST_PROC:-/proc}; ORATABS=${O24_TEST_ORATAB:-$ORATABS}; TODAY=${O24_TEST_TODAY:-$TODAY}
   FIX_PATCHES=${O24_FIX_PATCHES:-$FIX_PATCHES}; FIX_BUGS=${O24_FIX_BUGS:-$FIX_BUGS}
   REQUIRE_PATCH_EVIDENCE=${O24_REQUIRE:-$REQUIRE_PATCH_EVIDENCE}; MODE=${O24_MODE:-$MODE}
   TRUST_FROM=${O24_TRUST:-$TRUST_FROM}; LOG_MAX_BYTES=${O24_LOG_MAX:-$LOG_MAX_BYTES}
+  CALL_DEADLINE=${O24_DEADLINE:-}
 fi
 # settings marker: if any setting differs from the shipped default, Rev gets +s<checksum> (the same on Windows)
-SETTINGS="$FIX_PATCHES;$FIX_BUGS;$REQUIRE_PATCH_EVIDENCE;$TRUST_FROM;$DISCLOSURE;$LOG_MAX_BYTES;$STALE_DAYS;$MIN_WINDOW_DAYS"
-if [ "$SETTINGS" != ';;0;;2026-12-15;1073741824;2;30' ]; then
+SETTINGS="$FIX_PATCHES;$FIX_BUGS;$REQUIRE_PATCH_EVIDENCE;$TRUST_FROM;$DISCLOSURE;$LOG_MAX_BYTES;$STALE_DAYS;$MIN_WINDOW_DAYS;$LOG_TIME_LIMIT"
+if [ "$SETTINGS" != ';;0;;2026-12-15;1073741824;2;30;60' ]; then
   REV="$REV+s$(printf '%s\n' "$SETTINGS" | awk '{ for (i = 1; i <= length($0); i++) { c = index("0123456789", substr($0, i, 1)); h = (h * 31 + (c ? c - 1 : 10)) % 9973 } } END { printf "%04d", h }')"
 fi
 LC_ALL=C; export LC_ALL
@@ -61,7 +64,11 @@ clean() { printf '%s' "$1" | tr -d '|\r' | tr '\n' ' ' | sed 's/  */ /g; s/^ //;
 out() { n=0; line=''; for v in "$@"; do n=$((n + 1)); if [ $n -eq 1 ]; then line=$(clean "$v"); else line="$line|$(clean "$v")"; fi; done; printf '%s\n' "$line"; }
 q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }          # single-quote for sh -c
 tl() { if command -v timeout >/dev/null 2>&1; then timeout 30 "$@"; else "$@"; fi; }
-tll() { if command -v timeout >/dev/null 2>&1; then timeout 120 "$@"; else "$@"; fi; }   # log reads
+tll() { if command -v timeout >/dev/null 2>&1; then timeout "$LOG_EACH" "$@"; else "$@"; fi; }   # log reads
+# Time budget, so the sensor always reports before a 300 s Tanium timeout: no new Oracle command starts after
+# 150 s (each is limited to 30 s), and log reading gets LOG_TIME_LIMIT in total. Worst case is about 240 s.
+now() { awk 'BEGIN { srand(); print srand() }'; }      # epoch seconds, portable
+T0=$(now); CALL_DEADLINE=${CALL_DEADLINE:-150}
 
 # owner of a file or directory, and whether everyone can write it
 # shellcheck disable=SC2012  # ls -ld is the portable way to read an owner (no stat -c on AIX/Solaris)
@@ -88,6 +95,7 @@ if command -v runuser >/dev/null 2>&1 && runuser --help 2>&1 | grep -q -- '-u'; 
 run_as() {
   u=$1; h=$2; shift 2; p=$1; shift
   why=$(unsafe "$u" "$p") && { echo "REFUSED:$why"; return 1; }
+  [ $(( $(now) - T0 )) -lt "$CALL_DEADLINE" ] || { echo 'REFUSED:time-budget'; return 1; }
   c="ORACLE_HOME=$(q "$h"); LD_LIBRARY_PATH=$(q "$h/lib"); LIBPATH=$(q "$h/lib"); export ORACLE_HOME LD_LIBRARY_PATH LIBPATH;"
   [ -n "${TNSA:-}" ] && c="$c TNS_ADMIN=$(q "$TNSA"); export TNS_ADMIN;"
   c="$c exec $(q "$p")"; for a in "$@"; do c="$c $(q "$a")"; done
@@ -199,6 +207,7 @@ CAPPED=0
 : > "$WORK/logscan"
 if [ -s "$WORK/logs" ]; then
   sort -u "$WORK/logs" > "$WORK/logs.u"
+  LOG_EACH=$(( LOG_TIME_LIMIT / $(wc -l < "$WORK/logs.u") )); [ "$LOG_EACH" -ge 5 ] || LOG_EACH=5
   : > "$WORK/capped"; : > "$WORK/logfail"
   while read -r lf; do sz=$(wc -c < "$lf" 2>/dev/null | tr -d ' '); [ "${sz:-0}" -gt "$LOG_MAX_BYTES" ] && { CAPPED=1; echo "$lf" >> "$WORK/capped"; }; done < "$WORK/logs.u"
   while read -r lf; do
@@ -345,10 +354,10 @@ while IFS='|' read -r sid oh running owner notes; do
     [ "$LSN_BAD" = 1 ] && notes="$notes lsnrctl-unreadable($LSN_WHY);"
     [ "$running" = Y ] && [ "$inlsn" = n ] && [ "$LSN_TRIED" = 1 ] && notes="$notes not-in-listener;"
   fi
-  # a running instance that is in neither oratab nor any (fully readable) listener: could be a stray process
-  # dressed up as pmon, so it isn't counted as PATCHED or MITIGATED
+  # a running instance that is in neither oratab nor any listener (all readable, or none running): could be a
+  # stray process dressed up as pmon, so it isn't counted as PATCHED or MITIGATED
   unreg=n
-  if [ "$running" = Y ] && [ "$contained" = n ] && [ "$inlsn" = n ] && [ "$LSN_TRIED" = 1 ] && [ "$LSN_BAD" = 0 ] &&
+  if [ "$running" = Y ] && [ "$contained" = n ] && [ "$inlsn" = n ] && [ "$LSN_BAD" = 0 ] &&
      ! awk -F'|' -v s="$sid" '$1==s {f=1} END {exit !f}' "$WORK/oratab"; then unreg=y; notes="$notes unregistered;"; fi
   # an XDB HTTP/FTP endpoint on the host leads to the same protocol server: no unpatched instance is "closed"
   if [ "$path" = closed ] && { [ "$HTTP_PORTS" != none ] || [ -n "$FTP_PORTS" ]; }; then path=open-http; fi
@@ -399,7 +408,7 @@ while IFS='|' read -r sid oh running owner notes; do
   case "$use" in NO-USE-SHORT-LOG|'IN-USE(history-unknown)') [ "$CAPPED" = 1 ] && notes="$notes log-capped;" ;; esac
 
   case "$verdict" in
-    patched) state=PATCHED; action='-' ;;
+    patched) case "$notes" in *binary-replaced*) state=PATCHED-RESTART-PENDING; action=RESTART ;; *) state=PATCHED; action='-' ;; esac ;;
     XDB-path-closed*) case "$notes" in *reverts-on-restart*) state=MITIGATED-UNTIL-RESTART; action=FIX-SPFILE ;; *) state=MITIGATED; action=PATCH ;; esac ;;
     EXPOSED*) state=EXPOSED
       case "$use" in

@@ -166,7 +166,7 @@ The block is in place when the listener no longer offers an XDB service and the 
 - [ ] `SHOW PARAMETER dispatchers` has no `SERVICE=...XDB` entry, in memory and in the spfile
 - [ ] The three `DBMS_XDB_CONFIG` port checks return 0
 - [ ] From an untrusted network segment, a connection to 1521 is refused, if you restricted the listener
-- [ ] The Tanium sensor's `State` column reads `MITIGATED` or `PATCHED`; `MITIGATED-UNTIL-RESTART` means the spfile still holds the XDB entry, and the note `spfile-not-checked` means the spfile (usually in ASM) couldn't be checked, so confirm it with `SHOW SPPARAMETER dispatchers`
+- [ ] The Tanium sensor's `State` column reads `MITIGATED` or `PATCHED` (`PATCHED-RESTART-PENDING` means the home is patched but the instance still runs the old binary); `MITIGATED-UNTIL-RESTART` means the spfile still holds the XDB entry, and the note `spfile-not-checked` means the spfile (usually in ASM) couldn't be checked, so confirm it with `SHOW SPPARAMETER dispatchers`
 - [ ] The database is booked for 19.33, 23.26.4 or the December 2026 CSPU; legacy versions are on the migration list
 
 Repeat the listener check after the next restart: an spfile still holding the old value would put the path back. The sensor flags this case as `reverts-on-restart` before it happens.

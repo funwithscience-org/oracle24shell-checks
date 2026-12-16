@@ -19,7 +19,7 @@
   Thresholds come from public reporting of Oracle's December 2026 CSPU (15 Dec 2026); verify against Oracle's advisory.
 #>
 # ---------------- settings (same meaning as in the Unix script) ----------------
-$Rev = 'o24-4'                    # logic revision (a +s<number> suffix = settings changed; same number as on Unix)
+$Rev = 'o24-5'                    # logic revision (a +s<number> suffix = settings changed; same number as on Unix)
 $Mode = 'summary'                 # 'detail' for the second (listener-log detail) sensor
 $FixPatches = @()                 # e.g. @('12345678'): counts when <home>\inventory\oneoffs\<patch> exists
 $FixBugs = @()                    # e.g. @('39999999'): counts when any oneoffs\*\etc\config\inventory.xml lists it
@@ -27,11 +27,13 @@ $RequirePatchEvidence = 0         # 1 = a version at or above the threshold is n
 $TrustFrom = @()                  # e.g. @('19.34', '23.26.5'): fixed by version alone even with RequirePatchEvidence = 1
 $DisclosureText = '2026-12-15'    # XDB use first seen after this date may be scanning or attack traffic
 $LogMaxBytes = 1073741824         # read at most the last 1 GB of each listener log (only XDB/handoff lines are parsed)
+$LogTimeLimit = 60                # seconds for reading all listener logs together; past this the row says log-read-incomplete
 $StaleDays = 2
 $MinWindowDays = 30
 $Testing = 0                      # tests/run-tests.sh sets this to 1 in its own copy; never set it here
 
 $ErrorActionPreference = 'SilentlyContinue'
+$CallDeadline = $null
 $Today = (Get-Date).Date
 if ($Testing -eq 1) {
   if ($env:O24_TEST_TODAY) { $Today = [datetime]$env:O24_TEST_TODAY }
@@ -41,11 +43,12 @@ if ($Testing -eq 1) {
   if ($env:O24_MODE) { $Mode = $env:O24_MODE }
   if ($env:O24_TRUST) { $TrustFrom = @($env:O24_TRUST -split ' ' | Where-Object { $_ }) }
   if ($env:O24_LOG_MAX) { $LogMaxBytes = [int64]$env:O24_LOG_MAX }
+  if ($env:O24_DEADLINE) { $CallDeadline = [int]$env:O24_DEADLINE }
 }
 $Disclosure = [datetime]$DisclosureText
 # settings marker: if any setting differs from the shipped default, Rev gets +s<checksum> (the same as on Unix)
-$settings = (($FixPatches -join ' '), ($FixBugs -join ' '), $RequirePatchEvidence, ($TrustFrom -join ' '), $DisclosureText, $LogMaxBytes, $StaleDays, $MinWindowDays) -join ';'
-if ($settings -ne ';;0;;2026-12-15;1073741824;2;30') {
+$settings = (($FixPatches -join ' '), ($FixBugs -join ' '), $RequirePatchEvidence, ($TrustFrom -join ' '), $DisclosureText, $LogMaxBytes, $StaleDays, $MinWindowDays, $LogTimeLimit) -join ';'
+if ($settings -ne ';;0;;2026-12-15;1073741824;2;30;60') {
   $h = 0; foreach ($ch in $settings.ToCharArray()) { $c = '0123456789'.IndexOf($ch); if ($c -lt 0) { $c = 10 }; $h = ($h * 31 + $c) % 9973 }
   $Rev = $Rev + '+s' + $h.ToString('0000')
 }
@@ -77,9 +80,13 @@ function Test-Unsafe([string]$path) {
 
 # Run an Oracle program with ORACLE_HOME set and a 30 s limit; output, or '' when refused or failed
 $CanAsync = ($null -ne [System.IO.StreamReader].GetMethod('ReadToEndAsync', [Type[]]@()))
+# Time budget, so the sensor always reports before a 300 s Tanium timeout: no new Oracle command starts after
+# 150 s (each is limited to 30 s), and log reading gets LogTimeLimit in total.
+$RunClock = [System.Diagnostics.Stopwatch]::StartNew(); if ($null -eq $CallDeadline) { $CallDeadline = 150 }
 function Invoke-Ora([string]$exe, [string[]]$argList, [string]$oracleHome, [string]$tnsAdmin) {
   $why = Test-Unsafe $exe
   if ($why) { $script:LastRefusal = $why; return '' }
+  if ($RunClock.Elapsed.TotalSeconds -ge $CallDeadline) { $script:LastRefusal = 'time-budget'; return '' }
   $argLine = (@($argList | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
   if (-not $CanAsync) {
     # .NET 2.0 (PowerShell 2.0): plain call, no time limit
@@ -209,7 +216,7 @@ foreach ($k in @($xdbSvc.Keys)) { foreach ($sv in $xdbSvc[$k]) { $u = $sv.ToUppe
 $names = @($names | Sort-Object -Unique)
 $cb = @{}; $ca = @{}; $srcs = @{}; $last = @{}; $lastDay = @{}; $hb = 0; $ha = 0; $handLast = ''
 $lo = $null; $hi = $null; $loText = ''; $hiText = ''; $logOk = $false; $capped = $false; $logPartial = $false
-$clock = [System.Diagnostics.Stopwatch]::StartNew()   # log reads stop after 120 s in total
+$clock = [System.Diagnostics.Stopwatch]::StartNew()   # log reads stop after LogTimeLimit seconds in total
 $hits = New-Object System.Collections.ArrayList; $winLines = @()
 function Read-Block($fs, [int64]$pos, [int]$len) {
   $buf = New-Object byte[] $len; [void]$fs.Seek($pos, [System.IO.SeekOrigin]::Begin)
@@ -229,7 +236,7 @@ foreach ($lf in $logs) {
     [void]$fs.Seek($start, [System.IO.SeekOrigin]::Begin)
     $buf = New-Object byte[] 4194304; $carry = ''; $skip = ($start -gt 0)   # a cut-off first line is dropped
     while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
-      if ($clock.Elapsed.TotalSeconds -gt 120) { $logPartial = $true; break }
+      if ($clock.Elapsed.TotalSeconds -gt $LogTimeLimit) { $logPartial = $true; break }
       $text = $carry + [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
       if ($skip) { $nl = $text.IndexOf("`n"); if ($nl -lt 0) { $carry = ''; continue }; $text = $text.Substring($nl + 1); $skip = $false }
       $cut = $text.LastIndexOf("`n")
@@ -424,7 +431,7 @@ foreach ($i in ($inst | Sort-Object SID)) {
   else { $use = 'DEFAULT-ONLY' }
   if ($capped -and ($use -eq 'NO-USE-SHORT-LOG' -or $use -eq 'IN-USE(history-unknown)')) { $notes += 'log-capped' }
 
-  if ($verdict -eq 'patched') { $state = 'PATCHED'; $action = '-' }
+  if ($verdict -eq 'patched') { $state = 'PATCHED'; $action = '-' }   # (a running binary can't be replaced on Windows)
   elseif ($verdict -like 'XDB-path-closed*') {
     if ($notes -contains 'reverts-on-restart') { $state = 'MITIGATED-UNTIL-RESTART'; $action = 'FIX-SPFILE' } else { $state = 'MITIGATED'; $action = 'PATCH' }
   } elseif ($verdict -like 'EXPOSED*') {

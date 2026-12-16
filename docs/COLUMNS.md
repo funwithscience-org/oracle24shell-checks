@@ -21,11 +21,11 @@ Both are `|` delimited. Tanium adds the computer name, so neither has a host col
 | 8 | `XDBHttpPorts` | Listener endpoints with an HTTP presentation (XDB HTTP/HTTPS, often EM Express on 5500). | Port numbers or `none`. Repeats on every row of a server. |
 | 9 | `ListenerEndpoints` | TCP endpoints the listeners accept connections on. | `host:port` list; `no-listener-running`; `unknown`. Use it to judge who can reach the listener. |
 | 10 | `Verdict` | Exposure to CVE-2026-127507. | See below. |
-| 11 | `State` | Where the instance stands, for tracking. | `PATCHED`, `MITIGATED`, `MITIGATED-UNTIL-RESTART`, `EXPOSED`, `REVIEW`, `NO-ORACLE`. Group a scheduled question by this column to watch the estate move. |
+| 11 | `State` | Where the instance stands, for tracking. | `PATCHED`, `PATCHED-RESTART-PENDING`, `MITIGATED`, `MITIGATED-UNTIL-RESTART`, `EXPOSED`, `REVIEW`, `NO-ORACLE`. Group a scheduled question by this column to watch the estate move. |
 | 12 | `XDBUse` | Whether anything has used XDB, from the listener log. | See below. |
 | 13 | `Action` | Suggested next step. | See below. |
 | 14 | `Notes` | Anything that qualifies the row. | See below. |
-| 15 | `Rev` | Logic revision of the script, e.g. `o24-4`, plus `+s<number>` when any setting differs from the shipped default, e.g. `o24-4+s0412`. | When a row changes, this tells you whether the server changed, the script changed, or its settings did. The number is a checksum of the settings and is the same from both scripts when their settings match. |
+| 15 | `Rev` | Logic revision of the script, e.g. `o24-5`, plus `+s<number>` when any setting differs from the shipped default, e.g. `o24-5+s0412`. | When a row changes, this tells you whether the server changed, the script changed, or its settings did. The number is a checksum of the settings and is the same from both scripts when their settings match. |
 
 ### PatchStatus
 
@@ -70,12 +70,14 @@ The scripts read the last 1 GB of each listener's log (`lsnrctl status` gives it
 | `NEW-SINCE-DISCLOSURE` | XDB connections or handoffs since the disclosure, none before it, and the log reaches at least 30 days before the disclosure, so earlier use would have shown. | `INVESTIGATE`: could be scanning or an attack. The detail sensor gives counts, sources and times. |
 | `IN-USE(history-unknown)` | XDB use since the disclosure, but the log doesn't reach 30 days before it, so there's no telling whether this is new. Expect this to become the usual value for real XDB users as December leaves the logs. | `CONFIRM-OWNER`. |
 | `UNKNOWN(log-unreadable)` | No listener log found or readable. | `REVIEW`. |
-| `UNKNOWN(log-read-incomplete)` | A log read failed or ran past 120 seconds, so the counts are partial. | `REVIEW`. |
+| `UNKNOWN(log-read-incomplete)` | A log read failed or ran past `LOG_TIME_LIMIT` (60 seconds for all logs together), so the counts are partial. | `REVIEW`. |
 | `UNKNOWN(log-stale)` | The newest log entry is more than 2 days old: the log isn't being written (logging off, or rotated elsewhere). | `REVIEW`. |
 
-A running instance that is in neither oratab nor any listener (all listeners readable) gets `State` `REVIEW` with the note `unregistered`, whatever its verdict: it could be a stray or planted process dressed up as an instance, so it isn't counted as `PATCHED` or `MITIGATED`.
+A running instance that is in neither oratab nor any listener gets `State` `REVIEW` with the note `unregistered`. This applies when every running listener could be read, or when none is running at all (Unix; on Windows only an administrator can create an Oracle service). It applies whatever its verdict: it could be a stray or planted process dressed up as an instance, so it isn't counted as `PATCHED` or `MITIGATED`.
 
-Other actions: `-` (patched), `PATCH` (`MITIGATED`: path closed but unpatched), `FIX-SPFILE` (`MITIGATED-UNTIL-RESTART`: the XDB entry was removed from memory but is still in the spfile, so the next restart reopens the path), `REVIEW` (anything unclear). `XDBUse` is shown on every row, so you can see a patched database's history too.
+A patched home whose running instance still uses the old binary (note `binary-replaced`) gets `State` `PATCHED-RESTART-PENDING` and action `RESTART`: the home reads as patched, but the code in memory may predate the fix. In-place patching normally needs the instance down, so this should be rare; a relink while the instance runs triggers it too, and a restart clears it either way.
+
+Other actions: `-` (patched), `RESTART` (see above), `PATCH` (`MITIGATED`: path closed but unpatched), `FIX-SPFILE` (`MITIGATED-UNTIL-RESTART`: the XDB entry was removed from memory but is still in the spfile, so the next restart reopens the path), `REVIEW` (anything unclear). `XDBUse` is shown on every row, so you can see a patched database's history too.
 
 Host-level HTTP handoffs can't be tied to one instance, so they count towards every instance on the server.
 
@@ -83,13 +85,13 @@ Host-level HTTP handoffs can't be tied to one instance, so they count towards ev
 
 | Note | Meaning |
 |---|---|
-| `binary-replaced` | The `oracle` binary was replaced on disk while the instance ran (Linux reports it as deleted). The running process is still the old code, even if the home now reads as patched: restart it. |
-| `unregistered` | Running, but in neither oratab nor any listener; `State` is `REVIEW`. |
+| `binary-replaced` | The `oracle` binary was replaced on disk while the instance ran (Linux reports it as deleted). The running process is still the old code, even if the home now reads as patched; with a patched home, `State` is `PATCHED-RESTART-PENDING`. |
+| `unregistered` | Running, but in neither oratab nor any listener (or no listener running); `State` is `REVIEW`. |
 | `oratab-differs` | The running instance's home isn't the one in oratab (Unix). The row uses the running home. |
 | `home-from-oratab` | The process's home couldn't be read, so oratab was used (Unix, mainly AIX/Solaris). |
 | `containerised` | The instance runs in another mount namespace (a container); see `REVIEW(containerised)`. |
 | `base-release-only` | Version from `sqlplus -V`'s `Release` line (11g/12c), without the patch level. |
-| `not-run(<reason>)` | An Oracle program was not run, for safety: `runs-as-root` (the process belongs to root, so the program would run as root), `owner-mismatch:<name>` (owned by someone other than the run-as user or root), `writable:<name>` (anyone, or on Windows Everyone/Users/Authenticated Users, can write it), `acl-unreadable:<name>` (Windows: its permissions couldn't be read), `missing:<name>`, `not-owner`. |
+| `not-run(<reason>)` | An Oracle program was not run, for safety: `runs-as-root` (the process belongs to root, so the program would run as root), `owner-mismatch:<name>` (owned by someone other than the run-as user or root), `writable:<name>` (anyone, or on Windows Everyone/Users/Authenticated Users, can write it), `acl-unreadable:<name>` (Windows: its permissions couldn't be read), `missing:<name>`, `not-owner`, `time-budget` (the run had passed 150 seconds, so no new Oracle command was started). |
 | `dispatcher-on:<service>` | A non-XDB service has a dispatcher (shared server). Keep that entry when removing the XDB one. |
 | `spfile-fixed-restart-pending` | The listener still has the XDB service, but the spfile no longer does: it closes at the next restart. |
 | `reverts-on-restart` | The listener has no XDB service, but the spfile still has the entry. |
@@ -126,6 +128,7 @@ At the top of each script (same names, PowerShell spelling in the Windows script
 | `TRUST_FROM` | empty | Versions that count as fixed by version alone even with `REQUIRE_PATCH_EVIDENCE=1`, e.g. `19.34 23.26.5`, once Oracle's document makes that clear. Each applies to its own major release, so `21.25` would also lift a future 21c RU. |
 | `DISCLOSURE` | `2026-12-15` | Splits log activity into before and since. |
 | `LOG_MAX_BYTES` | 1 GB | How much of each log to read, from the end. |
+| `LOG_TIME_LIMIT` | `60` | Seconds for reading all listener logs together. Past it the row says `UNKNOWN(log-read-incomplete)`. |
 | `STALE_DAYS` | `2` | Newest entry older than this = `UNKNOWN(log-stale)`. |
 | `MIN_WINDOW_DAYS` | `30` | A log covering less than this gives `NO-USE-SHORT-LOG`. |
 

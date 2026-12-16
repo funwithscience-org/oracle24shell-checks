@@ -165,6 +165,7 @@ mkproc 1015 nobody "$T/db19a/bin/oracle"
 mkproc 1016 nobody "$T/db19a/bin/oracle"
 mkproc 1017 nobody "$T/forge/bin/oracle"
 mkproc 1018 nobody "$T/db19a/bin/oracle (deleted)"
+mkproc 1019 nobody "$T/db19b/bin/oracle (deleted)"
 mkproc 1020 nobody "$T/grid/bin/tnslsnr"
 mkproc 1021 root   "$T/grid2/bin/tnslsnr"
 cat > "$T/ps" <<EOF
@@ -184,6 +185,7 @@ cat > "$T/ps" <<EOF
  1016 ora_pmon_ASMDB
  1017 ora_pmon_FORGE
  1018 ora_pmon_REPL
+ 1019 ora_pmon_REPLP
  1020 $T/grid/bin/tnslsnr LISTENER -inherit
 EOF
 cat > "$T/oratab" <<EOF
@@ -199,6 +201,7 @@ PFR:$T/db19a:N
 EMPTYD:$T/db19a:N
 ASMDB:$T/db19a:N
 REPL:$T/db19a:N
+REPLP:$T/db19b:N
 GONE:$T/removed-home:N
 +ASM:$T/grid:N
 EOF
@@ -210,8 +213,8 @@ fd() { echo "$1" | awk -F'|' -v s="$2" -v c="$3" '$1==s {print $c}'; }   # detai
 echo 'Unix script: main scenario'
 OUT=$(run)
 check 'every row has 15 columns'                 "$(echo "$OUT" | awk -F'|' '{print NF}' | sort -u)" 15
-check 'Rev column'                               "$(echo "$OUT" | awk -F'|' '{print $15}' | sort -u)" o24-4
-check 'instances found (FAKE and stale GONE left out)' "$(echo "$OUT" | cut -d'|' -f2 | sort | tr '\n' ' ')" 'ASMDB CDB23 CTR DB21 EMPTYD EVIL FORGE OLD ORCL PAYDB PF PFR REPL REVERT STOP23 WW '
+check 'Rev column'                               "$(echo "$OUT" | awk -F'|' '{print $15}' | sort -u)" o24-5
+check 'instances found (FAKE and stale GONE left out)' "$(echo "$OUT" | cut -d'|' -f2 | sort | tr '\n' ' ')" 'ASMDB CDB23 CTR DB21 EMPTYD EVIL FORGE OLD ORCL PAYDB PF PFR REPL REPLP REVERT STOP23 WW '
 check 'grid-style listener home (root-owned home and bin) is used (R1)' "$(f "$OUT" ORCL 6)|$(f "$OUT" REVERT 11)" 'ORCLXDB.example.com|MITIGATED-UNTIL-RESTART'
 check 'ORCL: 19.21 UNPATCHED, home from /proc'   "$(f "$OUT" ORCL 1)|$(f "$OUT" ORCL 4)|$(f "$OUT" ORCL 5)" "$T/db19a|19.21.0.0.0|UNPATCHED"
 check 'ORCL: XDB service with db_domain found (finding 1)' "$(f "$OUT" ORCL 6)" ORCLXDB.example.com
@@ -241,6 +244,7 @@ check 'PFR: upper-case pfile entry, running = MITIGATED-UNTIL-RESTART (R2)' "$(f
 check "EMPTYD: <SID>.dispatchers='' = none, restart pending (R10)" "$(f "$OUT" EMPTYD 7)|$(f "$OUT" EMPTYD 10)|$(f "$OUT" EMPTYD 14)" 'none|EXPOSED|spfile-fixed-restart-pending;'
 check 'ASMDB: closed, spfile in ASM = not checked (R6)' "$(f "$OUT" ASMDB 7)|$(f "$OUT" ASMDB 11)|$(f "$OUT" ASMDB 14)" 'spfile-elsewhere(ASM?)|MITIGATED|spfile-not-checked;'
 check 'FORGE: unregistered 19.33 "instance" not counted as PATCHED (R9)' "$(f "$OUT" FORGE 5)|$(f "$OUT" FORGE 11)|$(f "$OUT" FORGE 14)" 'patched(version)|REVIEW|not-in-listener; unregistered;'
+check 'REPLP: patched home, old binary still running = PATCHED-RESTART-PENDING' "$(f "$OUT" REPLP 5)|$(f "$OUT" REPLP 11)|$(f "$OUT" REPLP 13)" 'patched(version)|PATCHED-RESTART-PENDING|RESTART'
 check 'REPL: binary replaced while running, kept (R5)' "$(f "$OUT" REPL 1)|$(f "$OUT" REPL 3)|$(f "$OUT" REPL 14)" "$T/db19a|Y|binary-replaced; not-in-listener;"
 check 'nothing planted was executed'             "$(find "$RL" -name 'pwned*' | wc -l | tr -d ' ')" 0
 check 'every Oracle program ran as the owner, never root' "$(sort -u "$RL/who")" nobody
@@ -265,7 +269,7 @@ printf '%s\n' "$MAINLOG" > "$LOG"
 CAP=$(( $(printf '%s\n' "$MAINLOG" | tail -3 | wc -c) - 10 ))   # the last two lines and all but the timestamp of a third
 OUTC=$(O24_LOG_MAX=$CAP run)
 like  'capped window: short, and noted (R4)'      "$(f "$OUTC" ORCL 12)|$(f "$OUTC" ORCL 14)" 'NO-USE-SHORT-LOG|*log-capped;'
-like  'changed setting adds +s<checksum> to Rev (Q5)' "$(f "$OUTC" ORCL 15)" 'o24-4+s[0-9][0-9][0-9][0-9]'
+like  'changed setting adds +s<checksum> to Rev (Q5)' "$(f "$OUTC" ORCL 15)" 'o24-5+s[0-9][0-9][0-9][0-9]'
 check 'lines before the cap, and the cut-off line, are not counted' "$(O24_LOG_MAX=$CAP O24_MODE=detail run | awk -F'|' '$1=="DB21" {print $3"|"$4}')" '0|0'
 rm -f "$LOG"
 cat > "$LOGD/alert/log.xml" <<'EOF'
@@ -312,6 +316,17 @@ like  'REVERT: lsnrctl-unreadable noted with the reason (R1)' "$(f "$OUT2" REVER
 check 'OLD: spfile has no XDB, so still closed'  "$(f "$OUT2" OLD 6)|$(f "$OUT2" OLD 10)" 'not-configured|XDB-path-closed(NO-FIX)'
 check 'root-owned listener home was not run'     "$(find "$RL" -name 'pwned*' | wc -l | tr -d ' ')|$(sort -u "$RL/who")" '0|nobody'
 
+echo 'Unix script: no listener running'
+grep -v tnslsnr "$T/ps" > "$T/ps-nolsn"
+OUTN=$(PSF="$T/ps-nolsn" run)
+check 'forged instance with no listener is still not PATCHED' "$(f "$OUTN" FORGE 11)|$(f "$OUTN" FORGE 14)" 'REVIEW|unregistered;'
+check 'real instances (in oratab) are not called unregistered' "$(f "$OUTN" ORCL 6)|$(f "$OUTN" ORCL 11)|$(f "$OUTN" PAYDB 11)" 'configured(not-confirmed)|EXPOSED|PATCHED'
+
+echo 'Unix script: time budget'
+OUTD=$(O24_DEADLINE=0 run)
+check 'past the deadline no Oracle program starts' "$(f "$OUTD" ORCL 4)|$(f "$OUTD" ORCL 11)" 'unknown|REVIEW'
+like  'and the row says why'                     "$(f "$OUTD" ORCL 14)" '*not-run(time-budget)*'
+
 echo 'Unix script: log path that is not a regular file (R8)'
 cp "$T/status.txt" "$T/status.keep"
 mkfifo "$T/fifo.log"; chown nobody "$T/fifo.log"
@@ -342,7 +357,7 @@ rm -rf "$T/db21/inventory" "$T/db12/inventory"
 
 echo 'Unix script: no Oracle'
 : > "$T/empty"
-check 'NoOracle row'                             "$(O24_TEST_PROC="$P" O24_TEST_ORATAB="$T/empty" O24_TEST_PS="$T/empty" "$SHX" "$T/check.sh")" '-|-|-|-|-|-|-|-|-|NoOracle|NO-ORACLE|-|-||o24-4'
+check 'NoOracle row'                             "$(O24_TEST_PROC="$P" O24_TEST_ORATAB="$T/empty" O24_TEST_PS="$T/empty" "$SHX" "$T/check.sh")" '-|-|-|-|-|-|-|-|-|NoOracle|NO-ORACLE|-|-||o24-5'
 
 echo 'Unix script: busy listener log (R4)'
 awk 'BEGIN { for (d = 0; d < 61; d++) { day = d < 15 ? sprintf("%02d-OCT-2026", d + 17) : (d < 45 ? sprintf("%02d-NOV-2026", d - 14) : sprintf("%02d-DEC-2026", d - 44)); if (d >= 15 && d < 45 && d - 14 > 30) continue
@@ -429,6 +444,7 @@ EOF
   check 'Windows: no history before disclosure (R3)' "$(O24_TEST_TODAY=2026-12-16 pw | awk -F'|' '$2=="ORCL" {print $12"|"$13}')" 'IN-USE(history-unknown)|CONFIRM-OWNER'
   printf '%s\n' "$MAINLOG" > "$LOG"
   check 'Windows: same Rev settings marker as Unix (Q5)' "$(O24_TEST_TODAY=2026-12-16 O24_FIX_BUGS=39999999 pw | awk -F'|' 'NR==1 {print $15}')" "$REVB"
+  like  'Windows: time budget'                   "$(O24_TEST_TODAY=2026-12-16 O24_DEADLINE=0 pw | awk -F'|' '$2=="ORCL" {print $4"|"$14}')" 'unknown|*not-run(time-budget)*'
   check 'Windows: TRUST_FROM'                     "$(O24_TEST_TODAY=2026-12-16 O24_REQUIRE=1 O24_TRUST='19.33' pw | awk -F'|' '$2=="PAYDB" {print $5}')" 'patched(version)'
   cp "$T/grid/bin/lsnrctl.exe" "$T/wevil/bin/lsnrctl.exe"
   W2=$(O24_TEST_TODAY=2026-12-16 pw -TwoListeners)
@@ -438,7 +454,7 @@ EOF
   printf '<oneoff>\n<bug number="39999999" value="XDB PROTOCOL SERVER"/>\n</oneoff>\n' > "$T/db21/inventory/oneoffs/36000001/etc/config/inventory.xml"
   check 'Windows: FIX_BUGS and REQUIRE'          "$(O24_TEST_TODAY=2026-12-16 O24_FIX_BUGS=39999999 O24_REQUIRE=1 pw | awk -F'|' '$2=="DB21"||$2=="PAYDB" {print $2":"$5}' | sort | tr '\n' ' ')" 'DB21:patched(bug 39999999) PAYDB:UNCONFIRMED(version-only) '
   printf 'function global:Get-WmiObject { @() }\n& %s\n' "'$T/check.ps1'" > "$T/nosvc.ps1"
-  check 'Windows: NoOracle row'                  "$(pwsh -NoProfile -File "$T/nosvc.ps1")" '-|-|-|-|-|-|-|-|-|NoOracle|NO-ORACLE|-|-||o24-4'
+  check 'Windows: NoOracle row'                  "$(pwsh -NoProfile -File "$T/nosvc.ps1")" '-|-|-|-|-|-|-|-|-|NoOracle|NO-ORACLE|-|-||o24-5'
   awk 'BEGIN { for (d = 0; d < 61; d++) { day = d < 15 ? sprintf("%02d-OCT-2026", d + 17) : (d < 45 ? sprintf("%02d-NOV-2026", d - 14) : sprintf("%02d-DEC-2026", d - 44)); if (d >= 15 && d < 45 && d - 14 > 30) continue
     for (i = 0; i < 8200; i++) printf "%s %02d:%02d:%02d * (CONNECT_DATA=(SERVICE_NAME=ORCL)(CID=(PROGRAM=app)(HOST=app01)(USER=svc))) * (ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.%d)(PORT=%d)) * establish * ORCL * 0\n", day, int(i / 342), int(i / 6) % 60, i % 60, i % 250, 40000 + i } }' > "$LOG"
   START=$(date +%s); WB=$(O24_TEST_TODAY=2026-12-16 pw); END=$(date +%s)

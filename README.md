@@ -27,7 +27,7 @@ The summary sensor gives one row per database instance, 15 columns (full referen
 - **Version and PatchStatus**: `patched(...)`, `UNPATCHED`, `CHECK-CSPU` (21c), `NO-FIX` (11g/12c/18c) or `UNCONFIRMED(version-only)`.
 - **XDBService**, the listener's XDB service for that instance (including the `<DBNAME>XDB.<db_domain>` form), read with `lsnrctl services` from every running listener. If a listener can't be read, it falls back to the `DISPATCHERS` setting in the spfile rather than calling the path closed.
 - **Verdict**: `EXPOSED`, `EXPOSED-NO-FIX`, `EXPOSED?-CHECK-CSPU`, `EXPOSED?-UNCONFIRMED`, `XDB-path-closed(...)`, `patched` or `REVIEW(...)`. An XDB HTTP or FTP endpoint on the server counts as exposure even when the instance has no XDB service.
-- **State**: `EXPOSED`, `MITIGATED`, `MITIGATED-UNTIL-RESTART` (fixed in memory, still in the spfile), `PATCHED` or `REVIEW`. This is the column to track.
+- **State**: `EXPOSED`, `MITIGATED`, `MITIGATED-UNTIL-RESTART` (fixed in memory, still in the spfile), `PATCHED`, `PATCHED-RESTART-PENDING` (patched home, old binary still running) or `REVIEW`. This is the column to track.
 - **XDBUse and Action**, from the listener log:
 
 | XDBUse | Means | Action |
@@ -63,7 +63,9 @@ Create two sensors from the same scripts:
 
 A typical database server (one listener, a few instances) takes **about 5–15 seconds**. Most of that is `lsnrctl services` and `lsnrctl status` (two calls per listener) and one version lookup per Oracle home, each usually under a second or two. The listener log adds roughly 1–2 seconds per GB on Unix and 5–10 seconds per GB on Windows when the file is in memory, more when it has to come off a slow disk; only the last 1 GB of each log is read.
 
-The worst case is bounded: each Oracle command is stopped after 30 seconds, and log reading after 120 seconds (the row then says `UNKNOWN(log-read-incomplete)`). A consolidated server with many instances or listeners scales with their number, about a second or two each. The detail sensor costs the same as the summary, so for a loop, schedule the summary and run the detail sensor only on servers you're looking into.
+The worst case is bounded so the sensor always reports inside a 300-second Tanium timeout: each Oracle command is stopped after 30 seconds, no new one starts after 150 seconds (the row then notes `not-run(time-budget)`), and reading all listener logs together is limited to 60 seconds (`UNKNOWN(log-read-incomplete)`). That puts the worst case at about 240 seconds. A consolidated server with many instances or listeners scales with their number, about a second or two each.
+
+**Watch the first runs for I/O.** Reading up to 1 GB of each listener log on every run was fast in testing, where the file was already in memory. On an hourly schedule across production database servers, check disk read and sensor run time on a few busy servers before widening it. If it's too much, lower `LOG_MAX_BYTES` (a smaller window means more `NO-USE-SHORT-LOG` rows, each with a `log-capped` note) or use Tanium's maximum sensor age so a run is reused rather than repeated. The detail sensor costs the same as the summary, so for a loop, schedule the summary and run the detail sensor only on servers you're looking into.
 
 Run it by hand on one database server first, and compare what it reports with `lsnrctl services` and the listener log.
 
@@ -88,7 +90,7 @@ Both scripts handle 11g and 12c (and 10g): they read the release from `sqlplus -
 
 ## Testing and limits
 
-`tests/run-tests.sh` builds fake Oracle homes, fake processes, a fake listener and fake listener logs, and runs both scripts against them (94 checks). It needs Linux and root, because it checks that the Unix script really switches to the owner (`nobody` in the test) and never runs a planted program. It passes under `dash` and `bash`, and with both `mawk` and `gawk` (`O24_SH=bash` picks the shell).
+`tests/run-tests.sh` builds fake Oracle homes, fake processes, a fake listener and fake listener logs, and runs both scripts against them (100 checks). It needs Linux and root, because it checks that the Unix script really switches to the owner (`nobody` in the test) and never runs a planted program. It passes under `dash` and `bash`, and with both `mawk` and `gawk` (`O24_SH=bash` picks the shell).
 
 It covers a domain-qualified XDB service, `db_pmon`, stale and mismatched oratab entries, a Grid-style root-owned listener home, hand-written pfiles (no prefix, spaces round `=`, upper case, commented lines), `dispatchers=''`, an spfile in ASM, XDB HTTP and FTP endpoints, an unreadable second listener, root-owned and world-writable homes, a forged unregistered "instance", stale, short, capped, XML-only and FIFO or symlinked listener logs, a 100 MB two-month log, use before and since the disclosure with and without enough history, both log timestamp formats, spfile changes pending restart, `FIX_PATCHES`, `FIX_BUGS`, `REQUIRE_PATCH_EVIDENCE`, `TRUST_FROM`, the settings marker, the detail mode, stable output between runs, and no Oracle. Two checks use live processes on the real kernel: a binary replaced while running, and a process in its own mount namespace running a different binary at the same path. With PowerShell 7 installed it also checks that the Windows script parses, gives the same rows as the Unix script, refuses a Users-writable home or one whose permissions can't be read, and uses no PowerShell 3.0+ features.
 

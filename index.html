@@ -72,7 +72,7 @@ p.small{color:var(--mute);font-size:14px}
 </tbody></table></div>
 
 <h2>What the sensor tells you</h2>
-<p>One row per database instance. The <code>State</code> column is the one to track: <code>EXPOSED</code>, <code>MITIGATED</code> (path closed, still to patch), <code>MITIGATED-UNTIL-RESTART</code> (closed in memory, but the spfile will reopen it), <code>PATCHED</code> or <code>REVIEW</code>. For exposed databases, the listener log decides the next step:</p>
+<p>One row per database instance. The <code>State</code> column is the one to track: <code>EXPOSED</code>, <code>MITIGATED</code> (path closed, still to patch), <code>MITIGATED-UNTIL-RESTART</code> (closed in memory, but the spfile will reopen it), <code>PATCHED</code>, <code>PATCHED-RESTART-PENDING</code> (patched on disk, old code still running) or <code>REVIEW</code>. For exposed databases, the listener log decides the next step:</p>
 <div class="scroll"><table>
 <thead><tr><th>XDBUse</th><th>Means</th><th>Action</th></tr></thead>
 <tbody>
